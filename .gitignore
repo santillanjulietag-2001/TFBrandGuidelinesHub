@@ -1,0 +1,26 @@
+# Dependencies and build output
+node_modules/
+.pnpm-store/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Local secrets. .env.example is the only env file that belongs in Git.
+.env
+.env.*
+!.env.example
+
+# Local database and uploaded files. These must never be pushed.
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Logs and OS files
+*.log
+.DS_Store
+coverage/
