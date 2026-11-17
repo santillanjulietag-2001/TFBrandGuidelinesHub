@@ -14,7 +14,7 @@ test("health reports sqlite and local storage, and hides stored files", async ()
   const migrations = path.resolve(import.meta.dirname, "../../../packages/db/migrations");
 
   runMigrations(databasePath, migrations);
-  const { sqlite } = createSqliteDatabase(databasePath);
+  const { db, sqlite } = createSqliteDatabase(databasePath);
   const storage = createFileStorage("local", storagePath);
   const marker = "sample-file-contents-not-for-http";
   await storage.put({
@@ -25,8 +25,10 @@ test("health reports sqlite and local storage, and hides stored files", async ()
 
   const app = buildApp({
     sqlite,
+    db,
     storage,
     webOrigin: "http://127.0.0.1:5173",
+    cookieSecure: false,
   });
 
   try {

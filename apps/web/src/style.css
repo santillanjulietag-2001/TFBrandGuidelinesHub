@@ -1,1 +1,148 @@
 @import "tailwindcss";
+
+@theme {
+  --font-sans: "Montserrat", ui-sans-serif, system-ui, sans-serif;
+  --color-pea: #8bff6e;
+  --color-kale: #05c15c;
+  --color-mint: #00665a;
+  --color-parsnip: #ffffec;
+  --color-squid: #020f19;
+  --color-zinc-50: #ffffff;
+  --color-zinc-100: #f3f6e4;
+  --color-zinc-200: #e3e6d2;
+  --color-stone-50: #ffffff;
+  --color-stone-200: #e3e6d2;
+  --color-stone-300: #cfd4b8;
+  --color-stone-500: #5c6758;
+  --color-stone-600: #3e4a40;
+  --color-stone-900: #020f19;
+  --color-violet-50: #e7ffdf;
+  --color-violet-300: #8bff6e;
+  --color-violet-700: #00665a;
+}
+
+@layer base {
+  html,
+  body {
+    background: #ffffff;
+    color: var(--color-squid);
+    font-family: var(--font-sans);
+    font-weight: 500;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+
+  h1 {
+    color: var(--color-mint);
+  }
+}
+
+.rich-text :where(p, div) {
+  margin: 0.6em 0;
+}
+
+.rich-text :where(p:first-child, div:first-child) {
+  margin-top: 0;
+}
+
+.rich-text :where(p:last-child, div:last-child) {
+  margin-bottom: 0;
+}
+
+.rich-text :where(ul) {
+  margin: 0.6em 0;
+  list-style: disc;
+  padding-left: 1.25rem;
+}
+
+.rich-text ul.donts {
+  list-style: none;
+  margin: 0.35rem 0 0;
+  padding: 0;
+}
+
+.rich-text ul.donts:first-child {
+  margin-top: 0;
+}
+
+.rich-text ul.donts li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  margin: 0.4rem 0;
+  padding: 0;
+}
+
+.rich-text ul.donts li::before {
+  content: "";
+  width: 0.85em;
+  height: 0.85em;
+  margin-top: 0.28em;
+  flex: none;
+  background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.2 3.2l9.6 9.6M12.8 3.2L3.2 12.8' fill='none' stroke='%23ef2d2d' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+
+.rich-text :where(ol) {
+  margin: 0.6em 0;
+  list-style: decimal;
+  padding-left: 1.25rem;
+}
+
+.rich-text :where(a) {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.rich-text :where(strong, b) {
+  font-weight: 700;
+}
+
+.rich-text :where(em, i) {
+  font-style: italic;
+}
+
+.rich-text :where(u) {
+  text-decoration: underline;
+}
+
+.rich-text :where(s, strike, del) {
+  text-decoration: line-through;
+}
+
+.rich-text :where(h2) {
+  margin: 0.8em 0 0.3em;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.rich-text :where(h3) {
+  margin: 0.8em 0 0.3em;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.rich-text :where(blockquote) {
+  margin: 0.6em 0;
+  border-left: 3px solid var(--color-pea);
+  padding-left: 0.75rem;
+}
+
+.rich-text[data-empty="true"]:before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: #8a9178;
+  pointer-events: none;
+}

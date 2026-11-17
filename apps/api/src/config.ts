@@ -17,6 +17,10 @@ export type AppConfig = {
   apiHost: string;
   apiPort: number;
   webOrigin: string;
+  cookieSecure: boolean;
+  adminEmail: string;
+  adminName: string;
+  adminPassword: string;
 };
 
 function assertOutsidePublicWeb(repoRoot: string, targetPath: string, label: string): void {
@@ -46,6 +50,10 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     apiHost: env.API_HOST ?? "127.0.0.1",
     apiPort: Number(env.API_PORT ?? 3001),
     webOrigin: env.WEB_ORIGIN ?? "http://127.0.0.1:5173",
+    cookieSecure: env.COOKIE_SECURE === "true",
+    adminEmail: env.ADMIN_EMAIL?.trim() || "admin@example.com",
+    adminName: env.ADMIN_NAME?.trim() || "Julieta Santillan",
+    adminPassword: env.ADMIN_PASSWORD ?? "",
   };
 }
 

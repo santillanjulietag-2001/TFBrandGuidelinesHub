@@ -1,44 +1,68 @@
 <script setup lang="ts">
-import { onMounted } from "vue";
-import { useHealthStore } from "../stores/health";
+import { onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
+import { defaultHomeScreen } from "@tfhub/shared";
+import { api } from "../api";
+import BackButton from "../components/BackButton.vue";
+import HomeScreen from "../components/HomeScreen.vue";
 
-const health = useHealthStore();
+type HomeCard = {
+  title: string;
+  body: string;
+  button: string;
+  titleColor: string;
+  bodyColor: string;
+  buttonColor: string;
+  buttonFill: string;
+};
+type HomeDisplay = {
+  eyebrow: string;
+  title: string;
+  intro: string;
+  eyebrowColor: string;
+  eyebrowUrl: string | null;
+  titleColor: string;
+  introColor: string;
+  background: "color" | "image" | "video";
+  color: string;
+  mediaUrl: string | null;
+  cards: [HomeCard, HomeCard];
+};
 
-onMounted(() => {
-  void health.load();
+const router = useRouter();
+const canGoBack = typeof router.options.history.state.back === "string";
+const screen = ref<HomeDisplay>({ ...defaultHomeScreen, mediaUrl: null, eyebrowUrl: null });
+
+onMounted(async () => {
+  try {
+    screen.value = await api<HomeDisplay>("/api/home");
+  } catch {
+    screen.value = { ...defaultHomeScreen, mediaUrl: null, eyebrowUrl: null };
+  }
 });
 </script>
 
 <template>
-  <main class="min-h-screen bg-stone-50 text-stone-900">
-    <div class="mx-auto flex min-h-screen max-w-3xl flex-col justify-center px-6 py-16">
-      <p class="text-sm font-medium tracking-wide text-stone-500">
-        Local prototype
-      </p>
-      <h1 class="mt-3 text-4xl font-medium tracking-tight">
-        TheFork Brand Guidelines Hub
-      </h1>
-      <p class="mt-4 max-w-xl text-lg leading-relaxed text-stone-600">
-        This screen checks that the local database and the private file folder are available.
-      </p>
-
-      <section
-        class="mt-10 rounded-2xl border border-stone-200 bg-white p-6"
-        aria-labelledby="services-heading"
+  <HomeScreen
+    :eyebrow="screen.eyebrow"
+    :title="screen.title"
+    :intro="screen.intro"
+    :eyebrow-color="screen.eyebrowColor"
+    :eyebrow-url="screen.eyebrowUrl"
+    :title-color="screen.titleColor"
+    :intro-color="screen.introColor"
+    :background="screen.background"
+    :color="screen.color"
+    :media-url="screen.mediaUrl"
+    :cards="screen.cards"
+  >
+    <template #top>
+      <div
+        v-if="canGoBack"
+        class="px-6 pt-6"
       >
-        <h2
-          id="services-heading"
-          class="text-sm font-medium text-stone-500"
-        >
-          Services
-        </h2>
-        <p
-          class="mt-4 text-base"
-          role="status"
-        >
-          {{ health.detail }}
-        </p>
-      </section>
-    </div>
-  </main>
+        <BackButton fallback="/library" />
+      </div>
+    </template>
+  </HomeScreen>
 </template>

@@ -1,0 +1,2013 @@
+<script setup lang="ts">
+import { storeToRefs } from "pinia";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { api, uploadFile } from "../../api";
+import AssetDate from "../../components/AssetDate.vue";
+import AssetUploadDialog from "../../components/AssetUploadDialog.vue";
+import BackButton from "../../components/BackButton.vue";
+import FavoriteButton from "../../components/FavoriteButton.vue";
+import FileKindMark from "../../components/FileKindMark.vue";
+import FileLayoutToggle from "../../components/FileLayoutToggle.vue";
+import NewAssetTile from "../../components/NewAssetTile.vue";
+import PdfPreview from "../../components/PdfPreview.vue";
+import PeoplePicker from "../../components/PeoplePicker.vue";
+import SimplifiedToggle from "../../components/SimplifiedToggle.vue";
+import { beginDownload, isPdfFile, openDownload } from "../../download";
+import { useFileLayout } from "../../file-layout";
+import { assetByMember, creatorName, sortMembers, type WorkspaceMember } from "../../members";
+import { useCategoriesStore, type LibraryCategory } from "../../stores/categories";
+import { useSessionStore } from "../../stores/session";
+import { createAssetFromFile, type UploadedAsset } from "../../upload-asset";
+import LogoGuide from "./LogoGuide.vue";
+
+type AssetFile = { originalName: string; contentType: string; sizeBytes: number } | null;
+type ColorValue = { label: string; value: string };
+type FontStyle = { id: string; style: string; file: AssetFile };
+type PaletteLink = { role: "group"; memberIds: string[] } | { role: "member"; groupId: string } | null;
+type CombinationLink = { categoryId: string; id: string; label: string; note: string; colorIds: string[] } | null;
+type Asset = {
+  id: string;
+  name: string;
+  status: string;
+  featured: boolean;
+  includeInSimplified?: boolean;
+  categoryId: string | null;
+  createdAt: string;
+  createdBy?: string;
+  creator?: string;
+  tags: string[];
+  colors: ColorValue[];
+  fonts: FontStyle[];
+  file: AssetFile;
+  palette?: PaletteLink;
+  link?: string | null;
+  combination?: CombinationLink;
+};
+
+const DESIGN_TYPES = [
+  "PNG",
+  "JPG",
+  "SVG",
+  "GIF",
+  "WEBP",
+  "TIFF",
+  "PSD",
+  "AI",
+  "EPS",
+  "PDF",
+  "INDD",
+  "FIG",
+  "SKETCH",
+  "PPTX",
+  "KEY",
+  "DOCX",
+  "MP4",
+  "MOV",
+  "OTF",
+  "TTF",
+  "WOFF",
+  "WOFF2",
+  "ZIP",
+  "TXT",
+  "TYPE",
+  "LINK",
+  "COMBINATION",
+];
+
+const route = useRoute();
+const router = useRouter();
+const session = useSessionStore();
+const library = useCategoriesStore();
+const { categories } = storeToRefs(library);
+const assets = ref<Asset[]>([]);
+const members = ref<WorkspaceMember[]>([]);
+const query = ref("");
+const assetType = ref("all");
+const tag = ref("all");
+const sort = ref("folder");
+const layout = useFileLayout();
+const closedGroups = ref<string[]>([]);
+const error = ref("");
+const previewing = ref(false);
+const pageEditing = ref(false);
+const heading = ref<HTMLElement | null>(null);
+const chromeTop = ref(0);
+const headingHeight = ref(0);
+
+function measureChrome(): void {
+  const header = document.querySelector("header");
+  chromeTop.value = header instanceof HTMLElement ? header.offsetHeight : 0;
+  headingHeight.value = heading.value?.offsetHeight ?? 0;
+}
+const copiedKey = ref("");
+const openAsset = ref<Asset | null>(null);
+const uploadChoice = ref(false);
+const uploadingFiles = ref(false);
+const dialogBusy = ref(false);
+const splitting = ref(false);
+const paletteInput = ref<HTMLInputElement | null>(null);
+
+const folderId = computed(() => (typeof route.query.folder === "string" ? route.query.folder : ""));
+const creatorFilter = computed({
+  get(): string {
+    return typeof route.query.creator === "string" ? route.query.creator : "all";
+  },
+  set(value: string) {
+    const query = { ...route.query };
+    if (value === "all") {
+      delete query.creator;
+    } else {
+      query.creator = value;
+    }
+    void router.replace({ query });
+  },
+});
+const people = computed(() => sortMembers(members.value, session.user?.id ?? ""));
+const backFallback = computed(() => {
+  if (folderId.value && (route.name === "library" || route.name === "simplified" || route.name === "drafts")) {
+    return { name: String(route.name) };
+  }
+  return "/library";
+});
+const foundId = computed(() => (typeof route.query.find === "string" ? route.query.find : ""));
+const draftsView = computed(() => route.name === "drafts");
+const simplifiedView = computed(() => route.name === "simplified");
+const share = ref({ published: false, token: "" });
+const shareBusy = ref(false);
+const simplifiedBusy = ref(false);
+const shareCopied = ref(false);
+const shareError = ref("");
+const shareUrl = computed(() => (share.value.token ? window.location.origin + "/share/" + share.value.token : ""));
+
+watch(folderId, () => {
+  previewing.value = false;
+  openAsset.value = null;
+  void nextTick(measureChrome);
+});
+
+watch([foundId, assets], async ([id]) => {
+  if (!id) {
+    return;
+  }
+  previewing.value = false;
+  await nextTick();
+  const scroll = (): void => {
+    document.getElementById("asset-" + id)?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+  scroll();
+  window.setTimeout(scroll, 500);
+});
+
+const folderName = computed(() => {
+  if (!folderId.value) {
+    return "Assets";
+  }
+  return categories.value.find((category) => category.id === folderId.value)?.name ?? "Assets";
+});
+
+const types = computed(() => {
+  const extras = new Set<string>();
+  for (const asset of assets.value) {
+    const kind = fileKind(asset);
+    if (kind && !DESIGN_TYPES.includes(kind)) {
+      extras.add(kind);
+    }
+  }
+  return [...DESIGN_TYPES, ...[...extras].sort()];
+});
+
+const orderedFolders = computed(() => {
+  const roots = categories.value
+    .filter((category) => category.parentId === null)
+    .sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name));
+  const ordered: LibraryCategory[] = [];
+  for (const root of roots) {
+    ordered.push(root);
+    ordered.push(
+      ...categories.value
+        .filter((category) => category.parentId === root.id)
+        .sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name)),
+    );
+  }
+  return ordered;
+});
+
+const groups = computed(() => groupRows(visible.value, sort.value));
+
+const stakeholderAssets = computed(() =>
+  assets.value
+    .filter((asset) => asset.status === "published" && !asset.tags.includes("download") && asset.palette?.role !== "member" && folderIsPublic(asset.categoryId))
+    .sort((left, right) => compareAssets(left, right, "folder")),
+);
+
+const stakeholderGroups = computed(() => {
+  const groups = groupRows(stakeholderAssets.value, "folder");
+  const recommended = stakeholderAssets.value.filter((asset) => asset.featured);
+  if (recommended.length === 0) {
+    return groups;
+  }
+  return [{ id: "recommended", label: "Recommended", assets: recommended }, ...groups];
+});
+
+const tags = computed(() => {
+  const found = new Set<string>();
+  for (const asset of assets.value) {
+    for (const item of asset.tags) {
+      if (item !== "download") {
+        found.add(item);
+      }
+    }
+  }
+  return [...found].sort();
+});
+
+const visible = computed(() => {
+  const needle = query.value.trim().toLowerCase();
+  const rows = assets.value.filter((asset) => {
+    if (asset.tags.includes("download") || asset.palette?.role === "member") {
+      return false;
+    }
+    if (simplifiedView.value) {
+      if (!asset.includeInSimplified || asset.status === "archived") {
+        return false;
+      }
+    } else if (draftsView.value) {
+      if (asset.status !== "draft") {
+        return false;
+      }
+    } else if (asset.status === "draft") {
+      return false;
+    }
+    if (!draftsView.value && !simplifiedView.value && !insideFolder(asset.categoryId, folderId.value)) {
+      return false;
+    }
+    if (assetType.value !== "all" && !matchesType(asset, assetType.value)) {
+      return false;
+    }
+    if (tag.value !== "all" && !asset.tags.includes(tag.value)) {
+      return false;
+    }
+    if (creatorFilter.value !== "all") {
+      const member = members.value.find((item) => item.id === creatorFilter.value);
+      const matches = member
+        ? assetByMember(asset, member)
+        : asset.creator === creatorFilter.value || asset.createdBy === creatorFilter.value;
+      if (!matches) {
+        return false;
+      }
+    }
+    if (!needle) {
+      return true;
+    }
+    const haystack = [asset.name, asset.file?.originalName ?? "", asset.link ?? "", asset.combination?.label ?? "", creatorName(asset, members.value), ...asset.tags].join(" ").toLowerCase();
+    return haystack.includes(needle);
+  });
+  return rows.sort((left, right) => {
+    if (previewing.value && left.featured !== right.featured) {
+      return left.featured ? -1 : 1;
+    }
+    return compareAssets(left, right, sort.value);
+  });
+});
+
+const placedCount = computed(() => assets.value.filter((asset) => {
+  if (asset.tags.includes("download") || asset.palette?.role === "member") {
+    return false;
+  }
+  if (simplifiedView.value) {
+    return Boolean(asset.includeInSimplified) && asset.status !== "archived";
+  }
+  if (draftsView.value) {
+    return asset.status === "draft";
+  }
+  if (asset.status === "draft") {
+    return false;
+  }
+  return insideFolder(asset.categoryId, folderId.value);
+}).length);
+
+const offerUpload = computed(() => !previewing.value && !simplifiedView.value);
+
+function matchesType(asset: Asset, type: string): boolean {
+  if (type === "TYPE") {
+    return asset.fonts.some((font) => font.file) || asset.tags.includes("type");
+  }
+  if (type === "LINK") {
+    return Boolean(asset.link) && !asset.file;
+  }
+  if (type === "COMBINATION") {
+    return Boolean(asset.combination);
+  }
+  return fileKind(asset) === type;
+}
+
+function combinationSwatches(asset: Asset): string[] {
+  const refs = asset.combination?.colorIds ?? [];
+  const swatches: string[] = [];
+  for (const ref of refs) {
+    const match = assets.value.find((item) => item.id === ref)
+      ?? assets.value.find((item) => item.name.trim().toLowerCase() === ref.trim().toLowerCase());
+    const hex = match ? swatchHex(match) : "";
+    if (hex && hex !== "#e4e4e7") {
+      swatches.push(hex);
+    }
+  }
+  return swatches;
+}
+
+function fileKind(asset: Asset): string {
+  if (asset.combination) {
+    return "COMBINATION";
+  }
+  if (!asset.file && asset.link) {
+    return "LINK";
+  }
+  if (!asset.file && asset.fonts.some((font) => font.file)) {
+    return "TYPE";
+  }
+  const fileName = asset.file?.originalName ?? "";
+  const dot = fileName.lastIndexOf(".");
+  if (dot <= 0 || dot >= fileName.length - 1) {
+    return asset.file ? "FILE" : "";
+  }
+  const extension = fileName.slice(dot + 1).toUpperCase();
+  return extension === "JPEG" ? "JPG" : extension;
+}
+
+function linkHost(asset: Asset): string {
+  if (!asset.link) {
+    return "";
+  }
+  try {
+    return new URL(asset.link).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+function openExternal(url: string): void {
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+function folderIndex(key: string): number {
+  if (key === "none") {
+    return orderedFolders.value.length + 1;
+  }
+  const index = orderedFolders.value.findIndex((category) => category.id === key);
+  return index === -1 ? orderedFolders.value.length : index;
+}
+
+function folderLabel(id: string): string {
+  const category = categories.value.find((item) => item.id === id);
+  if (!category) {
+    return "No folder";
+  }
+  const parent = category.parentId
+    ? categories.value.find((item) => item.id === category.parentId)
+    : undefined;
+  return parent ? parent.name + " / " + category.name : category.name;
+}
+
+function groupOpen(id: string): boolean {
+  return !closedGroups.value.includes(id);
+}
+
+function toggleGroup(id: string): void {
+  closedGroups.value = groupOpen(id)
+    ? [...closedGroups.value, id]
+    : closedGroups.value.filter((item) => item !== id);
+}
+
+function groupRows(rows: Asset[], mode: string): { id: string; label: string; assets: Asset[] }[] {
+  if (mode !== "folder") {
+    return [{ id: "all", label: "", assets: rows }];
+  }
+  const buckets = new Map<string, Asset[]>();
+  for (const asset of rows) {
+    const key = asset.categoryId ?? "none";
+    const bucket = buckets.get(key) ?? [];
+    bucket.push(asset);
+    buckets.set(key, bucket);
+  }
+  const keys = [...buckets.keys()].sort((left, right) => folderIndex(left) - folderIndex(right));
+  if (keys.length <= 1) {
+    return [{ id: "all", label: "", assets: rows }];
+  }
+  return keys.map((key) => ({
+    id: key,
+    label: key === "none" ? "No folder" : folderLabel(key),
+    assets: buckets.get(key) ?? [],
+  }));
+}
+
+function folderIsPublic(categoryId: string | null): boolean {
+  let current = categoryId;
+  while (current) {
+    const category = categories.value.find((item) => item.id === current);
+    if (!category) {
+      return true;
+    }
+    if (category.visibility === "hidden") {
+      return false;
+    }
+    current = category.parentId;
+  }
+  return true;
+}
+
+function toggleLibraryPreview(): void {
+  previewing.value = !previewing.value;
+  openAsset.value = null;
+}
+
+function insideFolder(categoryId: string | null, folder: string): boolean {
+  if (!folder) {
+    return true;
+  }
+  let current = categoryId;
+  while (current) {
+    if (current === folder) {
+      return true;
+    }
+    current = categories.value.find((category) => category.id === current)?.parentId ?? null;
+  }
+  return false;
+}
+
+function compareAssets(left: Asset, right: Asset, mode: string): number {
+  if (mode === "folder") {
+    const byFolder = folderIndex(left.categoryId ?? "none") - folderIndex(right.categoryId ?? "none");
+    if (byFolder !== 0) {
+      return byFolder;
+    }
+  }
+  if (mode === "newest") {
+    return right.createdAt.localeCompare(left.createdAt);
+  }
+  if (mode === "size") {
+    return (right.file?.sizeBytes ?? 0) - (left.file?.sizeBytes ?? 0);
+  }
+  return left.name.localeCompare(right.name);
+}
+
+async function setCreator(asset: Asset, creator: string): Promise<void> {
+  const previous = assets.value;
+  assets.value = assets.value.map((item) => (item.id === asset.id ? { ...item, creator } : item));
+  if (openAsset.value?.id === asset.id) {
+    openAsset.value = { ...openAsset.value, creator };
+  }
+  try {
+    const saved = await api<Asset>("/api/admin/assets/" + asset.id + "/creator", {
+      method: "PATCH",
+      body: JSON.stringify({ creator }),
+    });
+    assets.value = assets.value.map((item) => (item.id === saved.id ? { ...item, ...saved } : item));
+    if (openAsset.value?.id === saved.id) {
+      openAsset.value = { ...openAsset.value, ...saved };
+    }
+  } catch (caught) {
+    assets.value = previous;
+    if (openAsset.value?.id === asset.id) {
+      openAsset.value = previous.find((item) => item.id === asset.id) ?? openAsset.value;
+    }
+    error.value = caught instanceof Error ? caught.message : "The creator could not be saved.";
+  }
+}
+
+async function setSimplifiedSelection(includeInSimplified: boolean): Promise<void> {
+  const message = includeInSimplified
+    ? "Add every asset in the hub to the simplified version?"
+    : "Remove every asset from the simplified version?";
+  if (!window.confirm(message)) {
+    return;
+  }
+  const previous = assets.value;
+  const previousOpen = openAsset.value;
+  simplifiedBusy.value = true;
+  error.value = "";
+  try {
+    const saved = await api<{ ids: string[] }>("/api/admin/simplified", {
+      method: "PATCH",
+      body: JSON.stringify({ includeInSimplified }),
+    });
+    const selected = new Set(saved.ids);
+    assets.value = assets.value.map((item) => ({ ...item, includeInSimplified: selected.has(item.id) }));
+    if (openAsset.value) {
+      openAsset.value = { ...openAsset.value, includeInSimplified: selected.has(openAsset.value.id) };
+    }
+  } catch (caught) {
+    assets.value = previous;
+    openAsset.value = previousOpen;
+    error.value = caught instanceof Error ? caught.message : "The simplified version could not be updated.";
+  } finally {
+    simplifiedBusy.value = false;
+  }
+}
+
+async function toggleSimplified(asset: Asset, includeInSimplified: boolean): Promise<void> {
+  const previous = assets.value;
+  assets.value = assets.value.map((item) => (item.id === asset.id ? { ...item, includeInSimplified } : item));
+  if (openAsset.value?.id === asset.id) {
+    openAsset.value = { ...openAsset.value, includeInSimplified };
+  }
+  try {
+    const saved = await api<Asset>("/api/admin/assets/" + asset.id + "/simplified", {
+      method: "PATCH",
+      body: JSON.stringify({ includeInSimplified }),
+    });
+    assets.value = assets.value.map((item) => (item.id === saved.id ? { ...item, ...saved } : item));
+    if (openAsset.value?.id === saved.id) {
+      openAsset.value = { ...openAsset.value, ...saved };
+    }
+  } catch (caught) {
+    assets.value = previous;
+    if (openAsset.value?.id === asset.id) {
+      openAsset.value = previous.find((item) => item.id === asset.id) ?? openAsset.value;
+    }
+    error.value = caught instanceof Error ? caught.message : "The simplified version could not be updated.";
+  }
+}
+
+async function toggleFavorite(asset: Asset): Promise<void> {
+  const next = !asset.featured;
+  const previous = assets.value;
+  assets.value = assets.value.map((item) => (item.id === asset.id ? { ...item, featured: next } : item));
+  if (openAsset.value?.id === asset.id) {
+    openAsset.value = { ...openAsset.value, featured: next };
+  }
+  try {
+    const saved = await api<Asset>("/api/admin/assets/" + asset.id + "/featured", {
+      method: "PATCH",
+      body: JSON.stringify({ featured: next }),
+    });
+    assets.value = assets.value.map((item) => (item.id === saved.id ? { ...item, ...saved } : item));
+  } catch (caught) {
+    assets.value = previous;
+    error.value = caught instanceof Error ? caught.message : "The favorite could not be saved.";
+  }
+}
+
+function downloadAsset(asset: Asset): void {
+  if (asset.palette?.role === "group") {
+    downloadPaletteSheet(asset);
+    return;
+  }
+  if (!asset.file) {
+    if (asset.link) {
+      openExternal(asset.link);
+    }
+    return;
+  }
+  const others = assets.value.flatMap((item) => (item.file
+    ? [{ name: item.file.originalName, href: "/api/admin/assets/" + item.id + "/file", sizeBytes: item.file.sizeBytes }]
+    : []));
+  openDownload(asset.file.originalName, "/api/admin/assets/" + asset.id + "/file", others);
+}
+
+function downloadPaletteSheet(asset: Asset): void {
+  const members = paletteMembers(asset);
+  const lines = [asset.name.trim() || "Palette", ""];
+  if (members.length === 0) {
+    lines.push("This palette has no colors yet.");
+  }
+  members.forEach((member, index) => {
+    lines.push(member.name.trim() || "Color " + (index + 1));
+    const colors = member.colors.filter((color) => color.value.trim());
+    if (colors.length === 0) {
+      lines.push("No color values yet.");
+    } else {
+      for (const color of colors) {
+        lines.push(color.label.toUpperCase().padEnd(8, " ") + color.value.trim());
+      }
+    }
+    lines.push("");
+  });
+  const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  const cleaned = (asset.name.trim() || "Palette").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").slice(0, 80);
+  link.href = url;
+  link.download = cleaned + ".txt";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) {
+    return bytes + " B";
+  }
+  if (bytes < 1024 * 1024) {
+    return (bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0) + " KB";
+  }
+  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+function isImage(file: AssetFile): boolean {
+  return file?.contentType === "image/jpeg"
+    || file?.contentType === "image/png"
+    || file?.contentType === "image/gif"
+    || file?.contentType === "image/webp"
+    || file?.contentType === "image/svg+xml";
+}
+
+function closePreview(): void {
+  openAsset.value = null;
+}
+
+const savedNotice = computed(() => {
+  const saved = route.query.saved;
+  if (saved === "draft") {
+    return "Saved as a draft. It is in this list.";
+  }
+  if (saved === "palette") {
+    return "Colors saved. The palette is in this list.";
+  }
+  if (saved === "asset") {
+    return "Asset saved. It is in this list.";
+  }
+  return "";
+});
+
+function dismissSaved(): void {
+  const next: Record<string, string | string[]> = {};
+  for (const [key, value] of Object.entries(route.query)) {
+    if (key === "saved" || value == null) {
+      continue;
+    }
+    if (typeof value === "string") {
+      next[key] = value;
+      continue;
+    }
+    const values = value.filter((item): item is string => typeof item === "string");
+    if (values.length > 0) {
+      next[key] = values;
+    }
+  }
+  void router.replace({ path: route.path, query: next });
+}
+
+function onEscape(event: KeyboardEvent): void {
+  if (event.key !== "Escape") {
+    return;
+  }
+  if (savedNotice.value) {
+    dismissSaved();
+    return;
+  }
+  closePreview();
+  closeUpload();
+}
+
+function folderKindOf(id: string): "color" | "" {
+  const seen = new Set<string>();
+  let current = categories.value.find((category) => category.id === id);
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id);
+    const folder = current.name.trim().toLowerCase();
+    if (folder === "color" || folder === "colors" || folder === "colour" || folder === "colours") {
+      return "color";
+    }
+    const parentId = current.parentId;
+    current = parentId ? categories.value.find((category) => category.id === parentId) : undefined;
+  }
+  return "";
+}
+
+const inColorSection = computed(() => folderKindOf(folderId.value) === "color");
+
+function startUpload(): void {
+  uploadChoice.value = true;
+}
+
+function closeUpload(): void {
+  if (dialogBusy.value) {
+    return;
+  }
+  uploadChoice.value = false;
+}
+
+function onAssetCreated(saved: UploadedAsset): void {
+  assets.value = [saved, ...assets.value.filter((item) => item.id !== saved.id)];
+}
+
+function openUploaded(saved: UploadedAsset[]): void {
+  const asset = saved[saved.length - 1];
+  if (!asset) {
+    return;
+  }
+  void router.push({
+    path: "/admin/assets/" + asset.id,
+    query: { uploaded: String(saved.length) },
+  });
+}
+
+async function receiveFiles(list: ArrayLike<File>): Promise<void> {
+  const files = Array.from(list);
+  if (files.length === 0 || uploadingFiles.value) {
+    return;
+  }
+  uploadingFiles.value = true;
+  error.value = "";
+  const saved: UploadedAsset[] = [];
+  try {
+    for (const file of files) {
+      const created = await createAssetFromFile(file, {
+        categoryId: folderId.value || null,
+        status: draftsView.value ? "draft" : "published",
+      });
+      saved.push(created);
+      onAssetCreated(created);
+    }
+    openUploaded(saved);
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : "The file could not be uploaded.";
+  } finally {
+    uploadingFiles.value = false;
+  }
+}
+
+async function reloadAssets(): Promise<void> {
+  try {
+    assets.value = await api<Asset[]>("/api/admin/assets");
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : "The library could not be refreshed.";
+  }
+}
+
+function choosePalette(): void {
+  paletteInput.value?.click();
+  uploadChoice.value = false;
+}
+
+async function onPaletteFile(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file || !folderId.value) {
+    return;
+  }
+  splitting.value = true;
+  error.value = "";
+  try {
+    const saved = await uploadFile<{ palette: { id: string } }>(
+      "/api/admin/palettes?categoryId=" + encodeURIComponent(folderId.value),
+      file,
+    );
+    await router.push({ path: "/admin/palettes/" + saved.palette.id, query: { folder: folderId.value } });
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : "The palette could not be split.";
+  } finally {
+    splitting.value = false;
+  }
+}
+
+function paletteMembers(asset: Asset): Asset[] {
+  const ids = asset.palette?.role === "group" ? asset.palette.memberIds : [];
+  const byId = new Map(assets.value.map((item) => [item.id, item]));
+  return ids.flatMap((id) => {
+    const member = byId.get(id);
+    return member ? [member] : [];
+  });
+}
+
+function colorSpecs(asset: Asset): ColorValue[] {
+  const order = ["hex", "rgb", "cmyk", "pantone"];
+  return asset.colors
+    .filter((row) => row.label.trim() && row.value.trim())
+    .slice()
+    .sort((left, right) => {
+      const leftIndex = order.indexOf(left.label.trim().toLowerCase());
+      const rightIndex = order.indexOf(right.label.trim().toLowerCase());
+      return (leftIndex === -1 ? order.length : leftIndex) - (rightIndex === -1 ? order.length : rightIndex);
+    });
+}
+
+function swatchHex(asset: Asset): string {
+  const hex = asset.colors.find((color) => color.label.toLowerCase() === "hex")?.value.trim() ?? "";
+  return /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : "#e4e4e7";
+}
+
+function openCard(asset: Asset): void {
+  if (asset.palette?.role === "group") {
+    openAsset.value = asset;
+  }
+}
+
+function openReader(asset: Asset): void {
+  if (asset.link && !asset.file) {
+    openExternal(asset.link);
+    return;
+  }
+  openAsset.value = asset;
+}
+
+function displayName(asset: Asset): string {
+  return asset.file?.originalName ?? asset.name;
+}
+
+function blurField(event: Event): void {
+  (event.target as HTMLInputElement).blur();
+}
+
+function cancelRename(asset: Asset, event: Event): void {
+  const input = event.target as HTMLInputElement;
+  input.value = displayName(asset);
+  input.blur();
+}
+
+async function commitName(asset: Asset, event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const next = input.value.trim();
+  const current = displayName(asset);
+  if (!next || next === current) {
+    input.value = current;
+    return;
+  }
+  error.value = "";
+  try {
+    const saved = await api<Asset>("/api/admin/assets/" + asset.id + "/name", {
+      method: "PATCH",
+      body: JSON.stringify({ name: next }),
+    });
+    const index = assets.value.findIndex((item) => item.id === asset.id);
+    if (index !== -1) {
+      assets.value[index] = { ...assets.value[index], name: saved.name, file: saved.file };
+    }
+  } catch (caught) {
+    input.value = current;
+    error.value = caught instanceof Error ? caught.message : "Could not rename the asset.";
+  }
+}
+
+async function writeClipboard(value: string): Promise<void> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      return;
+    }
+  } catch {
+    // The library can be visible while the document itself is not focused.
+  }
+  const area = document.createElement("textarea");
+  area.value = value;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.left = "-9999px";
+  document.body.append(area);
+  area.select();
+  const copied = document.execCommand("copy");
+  area.remove();
+  if (!copied) {
+    throw new Error("Could not copy that value.");
+  }
+}
+
+async function copyColor(assetId: string, color: ColorValue): Promise<void> {
+  const key = assetId + ":" + color.label + ":" + color.value;
+  try {
+    await writeClipboard(color.value);
+    copiedKey.value = key;
+    window.setTimeout(() => {
+      if (copiedKey.value === key) {
+        copiedKey.value = "";
+      }
+    }, 1500);
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : "Could not copy that value.";
+  }
+}
+
+function fontExtension(name: string): string {
+  const extension = name.split(".").pop()?.toLowerCase() ?? "";
+  return extension === "otf" || extension === "ttf" ? "." + extension : "font";
+}
+
+function downloadFont(asset: Asset, font: FontStyle): void {
+  if (!font.file) {
+    return;
+  }
+  beginDownload([{
+    extension: "TTF",
+    href: "/api/admin/assets/" + asset.id + "/fonts/" + font.id + "/file",
+    name: font.file.originalName,
+  }]);
+}
+
+async function removeAsset(asset: Asset): Promise<void> {
+  const label = asset.palette?.role === "group" ? displayName(asset) + " and its colors" : displayName(asset);
+  if (!window.confirm('Delete "' + label + '"? This cannot be undone.')) {
+    return;
+  }
+  error.value = "";
+  try {
+    await api("/api/admin/assets/" + asset.id, { method: "DELETE" });
+    const memberIds = asset.palette?.role === "group" ? asset.palette.memberIds : [];
+    const removed = new Set([asset.id, ...memberIds]);
+    assets.value = assets.value.filter((item) => !removed.has(item.id));
+    if (openAsset.value && removed.has(openAsset.value.id)) {
+      openAsset.value = null;
+    }
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : "Could not delete the asset.";
+  }
+}
+
+watch(simplifiedView, () => {
+  void loadShare();
+}, { immediate: true });
+
+async function loadShare(): Promise<void> {
+  if (!simplifiedView.value) {
+    return;
+  }
+  try {
+    share.value = await api<{ published: boolean; token: string }>("/api/admin/simplified-share");
+  } catch (caught) {
+    shareError.value = caught instanceof Error ? caught.message : "The share link could not be loaded.";
+  }
+}
+
+async function publishShare(): Promise<void> {
+  shareBusy.value = true;
+  shareError.value = "";
+  try {
+    share.value = await api<{ published: boolean; token: string }>("/api/admin/simplified-share", { method: "POST" });
+  } catch (caught) {
+    shareError.value = caught instanceof Error ? caught.message : "The simplified version could not be published.";
+  } finally {
+    shareBusy.value = false;
+  }
+}
+
+async function copyShare(): Promise<void> {
+  const url = shareUrl.value;
+  if (!url) {
+    return;
+  }
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(url);
+    copied = true;
+  } catch {
+    const input = document.getElementById("simplified-share-url");
+    if (input instanceof HTMLInputElement) {
+      input.focus();
+      input.select();
+      copied = document.execCommand("copy");
+    }
+  }
+  shareCopied.value = copied;
+  window.setTimeout(() => {
+    shareCopied.value = false;
+  }, 1200);
+}
+
+async function stopShare(): Promise<void> {
+  if (!window.confirm("Stop sharing this link? The current link will stop working.")) {
+    return;
+  }
+  shareBusy.value = true;
+  shareError.value = "";
+  try {
+    share.value = await api<{ published: boolean; token: string }>("/api/admin/simplified-share", { method: "DELETE" });
+  } catch (caught) {
+    shareError.value = caught instanceof Error ? caught.message : "Sharing could not be stopped.";
+  } finally {
+    shareBusy.value = false;
+  }
+}
+
+onMounted(async () => {
+  window.addEventListener("keydown", onEscape);
+  window.addEventListener("resize", measureChrome);
+  await nextTick();
+  measureChrome();
+  try {
+    const [assetRows, memberRows] = await Promise.all([
+      api<Asset[]>("/api/admin/assets"),
+      api<WorkspaceMember[]>("/api/admin/members").catch(() => [] as WorkspaceMember[]),
+      library.load(),
+    ]);
+    assets.value = assetRows;
+    members.value = memberRows;
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : "The library could not be loaded.";
+  }
+  await nextTick();
+  measureChrome();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onEscape);
+  window.removeEventListener("resize", measureChrome);
+});
+</script>
+
+<template>
+  <section
+    class="px-5 sm:px-8"
+    :class="pageEditing ? 'pb-28' : 'pb-6'"
+    :style="{ '--page-sticky-top': (chromeTop + headingHeight) + 'px' }"
+  >
+    <div
+      ref="heading"
+      class="sticky z-20 -mx-5 border-b border-zinc-200 bg-zinc-50 px-5 py-4 sm:-mx-8 sm:px-8"
+      :style="{ top: chromeTop + 'px' }"
+    >
+      <div class="flex flex-wrap items-start justify-between gap-4">
+      <div>
+        <BackButton
+          class="mb-4"
+          :fallback="backFallback"
+        />
+        <h1 class="text-2xl font-semibold tracking-tight">
+          {{ simplifiedView ? "Simplified" : draftsView ? "Drafts" : folderName }}
+        </h1>
+        <p
+          v-if="!previewing"
+          class="mt-1 text-sm text-zinc-500"
+        >
+          {{ simplifiedView ? "Assets ticked Include in Simplified Version. Publish a link that opens only this set." : draftsView ? "Assets saved before they are published. They stay out of the library until you publish them." : "Your brand's digital home. Upload and maintain all your brand assets in this library." }}
+        </p>
+      </div>
+      <div class="flex gap-2">
+        <button
+          v-if="!folderId && !draftsView && !simplifiedView"
+          class="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium"
+          type="button"
+          @click="toggleLibraryPreview"
+        >
+          {{ previewing ? "Close preview" : "Preview" }}
+        </button>
+        <button
+          v-if="!previewing && !simplifiedView"
+          class="whitespace-nowrap rounded-full bg-pea px-4 py-2 text-sm font-bold tracking-tight text-squid disabled:opacity-60"
+          type="button"
+          :disabled="splitting || uploadingFiles || dialogBusy"
+          @click="startUpload"
+        >
+          {{ splitting ? "Splitting palette…" : uploadingFiles || dialogBusy ? "Uploading…" : "Upload new asset" }}
+        </button>
+        <input
+          ref="paletteInput"
+          class="sr-only"
+          type="file"
+          accept=".ase,.aco,.gpl,.svg,.png,.jpg,.jpeg,.txt,.css,.json,image/png,image/jpeg,image/svg+xml,text/plain"
+          aria-label="Upload a color palette"
+          @change="onPaletteFile"
+        >
+      </div>
+      </div>
+      <div
+        v-if="simplifiedView"
+        class="mt-4 max-w-3xl"
+      >
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button
+            class="rounded-full bg-pea px-4 py-2 text-sm font-bold tracking-tight text-squid disabled:opacity-60"
+            type="button"
+            :disabled="simplifiedBusy || shareBusy"
+            @click="setSimplifiedSelection(true)"
+          >
+            {{ simplifiedBusy ? "Updating…" : "Select all assets" }}
+          </button>
+          <button
+            class="rounded-full border border-zinc-300 bg-white px-4 py-2 text-sm font-medium disabled:opacity-60"
+            type="button"
+            :disabled="simplifiedBusy || shareBusy"
+            @click="setSimplifiedSelection(false)"
+          >
+            Clear simplified
+          </button>
+        </div>
+        <p
+          v-if="shareError"
+          class="mb-2 text-sm text-red-700"
+          role="alert"
+        >
+          {{ shareError }}
+        </p>
+        <button
+          v-if="!share.published"
+          class="rounded-full bg-pea px-4 py-2 text-sm font-bold tracking-tight text-squid disabled:opacity-60"
+          type="button"
+          :disabled="shareBusy"
+          @click="publishShare"
+        >
+          {{ shareBusy ? "Publishing…" : "Publish simplified version" }}
+        </button>
+        <div
+          v-else
+          class="rounded-2xl border border-zinc-200 bg-white p-4"
+        >
+          <p class="text-sm text-zinc-600">
+            This link opens only the simplified version. It does not open the rest of the library.
+          </p>
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <input
+              id="simplified-share-url"
+              class="min-w-0 flex-1 rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-2 text-sm"
+              readonly
+              :value="shareUrl"
+            >
+            <button
+              class="rounded-full bg-pea px-4 py-2 text-sm font-bold tracking-tight text-squid"
+              type="button"
+              @click="copyShare"
+            >
+              {{ shareCopied ? "Copied" : "Copy link" }}
+            </button>
+            <button
+              class="rounded-full border border-zinc-300 bg-white px-4 py-2 text-sm font-medium disabled:opacity-60"
+              type="button"
+              :disabled="shareBusy"
+              @click="stopShare"
+            >
+              Stop sharing
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-if="previewing && !folderId"
+      class="mt-6 rounded-2xl border border-zinc-200 bg-white p-6 sm:p-10"
+    >
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <p class="text-xs font-medium uppercase tracking-wide text-zinc-400">
+            What stakeholders see in the library
+          </p>
+          <h2 class="mt-2 text-3xl font-semibold tracking-tight">
+            Assets
+          </h2>
+        </div>
+        <FileLayoutToggle />
+      </div>
+      <p class="mt-3 max-w-3xl text-sm leading-6 text-zinc-500">
+        Published assets in visible folders. Drafts, archived assets, and hidden folders stay out of this view.
+      </p>
+      <p
+        v-if="stakeholderAssets.length === 0"
+        class="mt-8 text-sm text-zinc-500"
+      >
+        Nothing is published for stakeholders yet.
+      </p>
+      <div
+        v-for="group in stakeholderGroups"
+        v-else
+        :key="group.id"
+        class="mt-8"
+      >
+        <button
+          v-if="group.label"
+          class="flex items-center gap-2 text-xl font-semibold"
+          type="button"
+          :aria-expanded="groupOpen('preview:' + group.id)"
+          @click="toggleGroup('preview:' + group.id)"
+        >
+          <span aria-hidden="true">{{ groupOpen('preview:' + group.id) ? "▾" : "▸" }}</span>
+          {{ group.label }}
+        </button>
+        <ul
+          v-show="!group.label || groupOpen('preview:' + group.id)"
+          class="mt-3"
+          :class="layout === 'list' ? 'flex flex-col gap-2' : 'grid gap-3 sm:grid-cols-2 lg:grid-cols-3'"
+        >
+          <li
+            v-for="asset in group.assets"
+            :key="asset.id"
+          >
+            <article
+              class="rounded-xl border border-zinc-200"
+              :class="layout === 'list' ? 'flex items-center gap-3 p-2' : 'p-3'"
+            >
+              <button
+                class="text-left"
+                :class="layout === 'list' ? 'flex min-w-0 flex-1 items-center gap-3' : 'w-full'"
+                type="button"
+                @click="asset.link && !asset.file ? openExternal(asset.link) : (openAsset = asset)"
+              >
+                <span
+                  class="relative flex items-center justify-center overflow-hidden rounded-lg bg-zinc-100"
+                  :class="layout === 'list' ? 'h-14 w-32 shrink-0' : 'h-36'"
+                >
+                  <img
+                    v-if="isImage(asset.file)"
+                    class="max-w-full object-contain"
+                    :class="layout === 'list' ? 'max-h-10' : 'max-h-32'"
+                    :src="'/api/admin/assets/' + asset.id + '/file?inline=1'"
+                    :alt="displayName(asset)"
+                  >
+                  <span
+                    v-else-if="combinationSwatches(asset).length"
+                    class="flex h-full w-full"
+                  >
+                    <span
+                      v-for="(hex, index) in combinationSwatches(asset)"
+                      :key="hex + index"
+                      class="h-full min-w-0 flex-1"
+                      :style="{ backgroundColor: hex }"
+                    />
+                  </span>
+                  <FileKindMark
+                    v-else
+                    :kind="fileKind(asset) || 'FILE'"
+                  />
+                </span>
+                <span class="min-w-0" :class="layout === 'list' ? '' : 'mt-3 block'">
+                  <span class="block truncate text-sm font-medium">{{ displayName(asset) }}</span>
+                  <span
+                    v-if="asset.featured"
+                    class="text-xs font-semibold text-mint"
+                  >Recommended</span>
+                  <AssetDate :value="asset.createdAt" />
+                  <span class="text-xs text-zinc-500">
+                    {{ fileKind(asset) || "No file" }}<span v-if="asset.file"> · {{ formatSize(asset.file.sizeBytes) }}</span><span v-else-if="linkHost(asset)"> · {{ linkHost(asset) }}</span><span v-if="creatorName(asset, members)"> · {{ creatorName(asset, members) }}</span>
+                  </span>
+                </span>
+              </button>
+              <button
+                class="rounded-full bg-pea px-3 py-2 text-sm font-bold tracking-tight text-squid disabled:opacity-30"
+                :class="layout === 'list' ? 'shrink-0' : 'mt-3'"
+                type="button"
+                :disabled="!asset.file && !asset.link && asset.palette?.role !== 'group'"
+                @click="downloadAsset(asset)"
+              >
+                {{ asset.palette?.role === "group" ? "Download colors" : asset.link && !asset.file ? "Open link" : "Download" }}
+              </button>
+            </article>
+          </li>
+        </ul>
+      </div>
+    </div>
+
+    <LogoGuide
+      v-if="folderId"
+      :folder-id="folderId"
+      :folder-name="folderName"
+      @preview="previewing = $event"
+      @editing="pageEditing = $event"
+      @created="reloadAssets"
+    />
+
+    <div
+      v-if="!previewing"
+      class="mt-6 flex flex-wrap items-center gap-2"
+    >
+      <label class="min-w-56 flex-1">
+        <span class="sr-only">Search assets</span>
+        <input
+          v-model="query"
+          class="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm"
+          placeholder="Search assets"
+          type="search"
+        >
+      </label>
+      <label class="text-sm">
+        <span class="sr-only">Asset type</span>
+        <select
+          v-model="assetType"
+          class="rounded-lg border border-zinc-200 bg-white px-3 py-2"
+        >
+          <option value="all">
+            Asset Type
+          </option>
+          <option
+            v-for="kind in types"
+            :key="kind"
+            :value="kind"
+          >
+            {{ kind }}
+          </option>
+        </select>
+      </label>
+      <label class="text-sm">
+        <span class="sr-only">Creator</span>
+        <select
+          v-model="creatorFilter"
+          class="rounded-lg border border-zinc-200 bg-white px-3 py-2"
+        >
+          <option value="all">
+            Creator
+          </option>
+          <option
+            v-for="member in people"
+            :key="member.id"
+            :value="member.id"
+          >
+            {{ member.name }}
+          </option>
+        </select>
+      </label>
+      <label class="text-sm">
+        <span class="sr-only">Tags</span>
+        <select
+          v-model="tag"
+          class="rounded-lg border border-zinc-200 bg-white px-3 py-2"
+        >
+          <option value="all">
+            Tags
+          </option>
+          <option
+            v-for="item in tags"
+            :key="item"
+            :value="item"
+          >
+            {{ item }}
+          </option>
+        </select>
+      </label>
+      <label class="ml-auto text-sm">
+        <span class="sr-only">Sort by</span>
+        <select
+          v-model="sort"
+          class="rounded-lg border border-zinc-200 bg-white px-3 py-2"
+        >
+          <option value="folder">
+            Sort by folder
+          </option>
+          <option value="name">
+            Sort by name
+          </option>
+          <option value="newest">
+            Sort by newest
+          </option>
+          <option value="size">
+            Sort by size
+          </option>
+        </select>
+      </label>
+    </div>
+
+    <p
+      v-if="error"
+      class="mt-6 text-sm text-red-700"
+      role="alert"
+    >
+      {{ error }}
+    </p>
+    <template v-if="!previewing || folderId">
+      <div
+        :id="folderId ? 'folder-assets' : undefined"
+        class="scroll-mt-8"
+        :class="previewing ? 'mt-10' : ''"
+      >
+      <div class="mt-5 flex items-center justify-between gap-3">
+        <div>
+          <h2
+            v-if="previewing"
+            class="text-xl font-semibold"
+          >
+            Assets
+          </h2>
+          <p
+            class="text-sm text-zinc-500"
+            :class="previewing ? 'mt-1' : ''"
+          >
+            Showing {{ visible.length }} {{ simplifiedView ? (visible.length === 1 ? "simplified asset" : "simplified assets") : draftsView ? (visible.length === 1 ? "draft" : "drafts") : (visible.length === 1 ? "asset" : "assets") }}
+          </p>
+        </div>
+        <FileLayoutToggle />
+      </div>
+
+    <NewAssetTile
+      v-if="offerUpload && placedCount === 0"
+      class="mt-8"
+      prominent
+      :busy="uploadingFiles || dialogBusy"
+      :layout="layout"
+      @open="startUpload"
+      @files="receiveFiles"
+    />
+    <p
+      v-else-if="!error && visible.length === 0"
+      class="mt-8 text-sm text-zinc-500"
+    >
+      {{ previewing ? "No assets in this folder." : simplifiedView ? "No simplified assets yet. Open an asset and tick Include in Simplified Version." : "No assets match this view." }}
+    </p>
+
+    <div
+      v-for="(group, groupIndex) in groups"
+      v-show="!(offerUpload && placedCount === 0)"
+      :key="group.id"
+      class="mt-8"
+    >
+      <button
+        v-if="group.label"
+        class="flex items-center gap-2 text-sm font-medium text-zinc-500"
+        type="button"
+        :aria-expanded="groupOpen(group.id)"
+        @click="toggleGroup(group.id)"
+      >
+        <span aria-hidden="true">{{ groupOpen(group.id) ? "▾" : "▸" }}</span>
+        {{ group.label }}
+      </button>
+      <ul
+        v-show="!group.label || groupOpen(group.id)"
+        class="mt-3"
+        :class="layout === 'list' ? 'flex flex-col gap-2' : 'grid grid-cols-[repeat(auto-fill,minmax(220px,240px))] gap-4'"
+      >
+        <li
+          v-if="offerUpload && groupIndex === 0 && placedCount > 0"
+          class="flex"
+        >
+          <NewAssetTile
+            :layout="layout"
+            :busy="uploadingFiles || dialogBusy"
+            @open="startUpload"
+            @files="receiveFiles"
+          />
+        </li>
+        <li
+          v-for="asset in group.assets"
+          :key="asset.id"
+        >
+          <article
+            :id="'asset-' + asset.id"
+            class="scroll-mt-36 rounded-xl border border-zinc-200 bg-white shadow-sm"
+            :class="[layout === 'list' ? 'flex items-start gap-3 p-2' : 'overflow-hidden', foundId === asset.id ? 'ring-2 ring-mint' : '']"
+          >
+            <component
+              :is="previewing || asset.palette?.role === 'group' ? 'button' : 'router-link'"
+              class="text-left"
+              :class="layout === 'list' ? 'shrink-0' : 'block w-full'"
+              v-bind="previewing || asset.palette?.role === 'group' ? { type: 'button', 'aria-label': displayName(asset) } : { to: '/admin/assets/' + asset.id }"
+              @click="previewing ? openReader(asset) : openCard(asset)"
+            >
+              <div
+                class="relative flex items-center justify-center overflow-hidden bg-zinc-100"
+                :class="layout === 'list' ? 'h-14 w-32 shrink-0 rounded-lg' : 'aspect-[4/3]'"
+              >
+                <img
+                  v-if="isImage(asset.file)"
+                  class="h-full w-full"
+                  :class="layout === 'list' ? 'object-contain' : 'object-cover'"
+                  :src="'/api/admin/assets/' + asset.id + '/file?inline=1'"
+                  :alt="displayName(asset)"
+                >
+                <span
+                  v-else-if="asset.palette?.role === 'group' && paletteMembers(asset).length"
+                  class="flex h-full w-full"
+                >
+                  <span
+                    v-for="member in paletteMembers(asset)"
+                    :key="member.id"
+                    class="h-full min-w-0 flex-1"
+                    :style="{ backgroundColor: swatchHex(member) }"
+                  />
+                </span>
+                <span
+                  v-else-if="combinationSwatches(asset).length"
+                  class="flex h-full w-full"
+                >
+                  <span
+                    v-for="(hex, index) in combinationSwatches(asset)"
+                    :key="hex + index"
+                    class="h-full min-w-0 flex-1"
+                    :style="{ backgroundColor: hex }"
+                  />
+                </span>
+                <FileKindMark
+                  v-else
+                  :kind="fileKind(asset) || 'FILE'"
+                />
+              </div>
+            </component>
+            <div :class="layout === 'list' ? 'min-w-0 flex-1 py-1 pr-1' : 'px-3 py-3'">
+              <p
+                v-if="previewing"
+                class="truncate px-1 py-0.5 text-sm text-zinc-800"
+              >
+                {{ displayName(asset) }}
+              </p>
+              <p
+                v-if="previewing && asset.featured"
+                class="px-1 text-xs font-semibold text-mint"
+              >
+                Recommended
+              </p>
+              <input
+                v-else
+                class="w-full truncate rounded border border-transparent px-1 py-0.5 text-sm text-zinc-800 outline-none hover:border-zinc-200 focus:border-zinc-400"
+                :value="displayName(asset)"
+                :aria-label="'Rename ' + displayName(asset)"
+                maxlength="180"
+                @keydown.enter.prevent="blurField"
+                @keydown.esc="cancelRename(asset, $event)"
+                @blur="commitName(asset, $event)"
+              >
+              <div class="mt-1 flex items-center justify-between gap-2 px-1">
+                <div class="min-w-0">
+                  <p class="truncate text-xs text-zinc-500">
+                    <template v-if="asset.palette?.role === 'group'">
+                      Palette · {{ paletteMembers(asset).length }} colors
+                    </template>
+                    <template v-else>
+                      {{ fileKind(asset) || "No file" }}<span v-if="asset.file"> | {{ formatSize(asset.file.sizeBytes) }}</span><span v-else-if="linkHost(asset)"> | {{ linkHost(asset) }}</span>
+                    </template>
+                  </p>
+                  <AssetDate :value="asset.createdAt" />
+                  <SimplifiedToggle
+                    v-if="!previewing"
+                    class="mt-2"
+                    :checked="Boolean(asset.includeInSimplified)"
+                    @change="toggleSimplified(asset, $event)"
+                  />
+                  <PeoplePicker
+                    v-if="!previewing"
+                    class="mt-2"
+                    compact
+                    :model-value="asset.creator ?? ''"
+                    :members="members"
+                    :current-user-id="session.user?.id ?? ''"
+                    @update:model-value="setCreator(asset, $event)"
+                  />
+                </div>
+                <div class="flex shrink-0 items-center">
+                  <FavoriteButton
+                    v-if="!previewing"
+                    :active="asset.featured"
+                    @toggle="toggleFavorite(asset)"
+                  />
+                  <router-link
+                    v-if="!previewing"
+                    class="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                    :to="asset.palette?.role === 'group' ? { path: '/admin/palettes/' + asset.id, query: route.query } : '/admin/assets/' + asset.id"
+                    :aria-label="asset.palette?.role === 'group' ? 'Edit colors' : 'Edit'"
+                    :title="asset.palette?.role === 'group' ? 'Edit colors' : 'Edit'"
+                  >
+                    <svg
+                      class="h-4 w-4"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.75"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 20h9" />
+                      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                    </svg>
+                  </router-link>
+                  <button
+                    v-if="!previewing && simplifiedView"
+                    class="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                    type="button"
+                    aria-label="Remove from simplified"
+                    title="Remove from simplified"
+                    @click="toggleSimplified(asset, false)"
+                  >
+                    <svg
+                      class="h-4 w-4"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.75"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <circle
+                        cx="12"
+                        cy="12"
+                        r="9"
+                      />
+                      <path d="M8 12h8" />
+                    </svg>
+                  </button>
+                  <button
+                    v-if="!previewing"
+                    class="rounded-md p-1.5 text-zinc-500 hover:bg-red-50 hover:text-red-700"
+                    type="button"
+                    aria-label="Delete"
+                    title="Delete"
+                    @click="removeAsset(asset)"
+                  >
+                    <svg
+                      class="h-4 w-4"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.75"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M3 6h18" />
+                      <path d="M8 6V4h8v2" />
+                      <path d="M19 6l-1 14H6L5 6" />
+                      <path d="M10 11v6" />
+                      <path d="M14 11v6" />
+                    </svg>
+                  </button>
+                  <button
+                    class="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-30"
+                    type="button"
+                    :disabled="!asset.file && !asset.link && asset.palette?.role !== 'group'"
+                    :aria-label="asset.palette?.role === 'group' ? 'Download colors' : asset.link && !asset.file ? 'Open link' : 'Download'"
+                    :title="asset.palette?.role === 'group' ? 'Download colors' : asset.link && !asset.file ? 'Open link' : 'Download'"
+                    @click="downloadAsset(asset)"
+                  >
+                    <svg
+                      class="h-4 w-4"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.75"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 3v12" />
+                      <path d="m7 10 5 5 5-5" />
+                      <path d="M5 21h14" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+              <ul
+                v-if="asset.colors?.length"
+                class="mt-3 space-y-1 border-t border-zinc-100 px-1 pt-3"
+              >
+                <li
+                  v-for="color in asset.colors"
+                  :key="color.label + color.value"
+                  class="flex items-center gap-1"
+                >
+                  <span class="w-14 shrink-0 text-[10px] font-medium uppercase tracking-wide text-zinc-400">{{ color.label }}</span>
+                  <span
+                    class="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-800"
+                    :title="color.value"
+                  >{{ color.value }}</span>
+                  <button
+                    class="rounded-md p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                    type="button"
+                    :aria-label="'Copy ' + color.label + ' ' + color.value"
+                    :title="copiedKey === asset.id + ':' + color.label + ':' + color.value ? 'Copied' : 'Copy ' + color.label"
+                    @click="copyColor(asset.id, color)"
+                  >
+                    <svg
+                      class="h-3.5 w-3.5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.75"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <rect
+                        x="9"
+                        y="9"
+                        width="11"
+                        height="11"
+                        rx="2"
+                      />
+                      <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+                    </svg>
+                  </button>
+                </li>
+              </ul>
+              <ul
+                v-if="asset.fonts?.length"
+                class="mt-3 space-y-1 border-t border-zinc-100 px-1 pt-3"
+              >
+                <li
+                  v-for="font in asset.fonts"
+                  :key="font.id"
+                  class="flex items-center justify-between gap-2"
+                >
+                  <span class="min-w-0 truncate text-xs text-zinc-700">{{ font.style }}</span>
+                  <button
+                    class="rounded-md p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-30"
+                    type="button"
+                    :disabled="!font.file"
+                    :aria-label="'Download ' + font.style"
+                    :title="font.file ? 'Download ' + fontExtension(font.file.originalName) : 'No font file yet'"
+                    @click="downloadFont(asset, font)"
+                  >
+                    <svg
+                      class="h-3.5 w-3.5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.75"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 3v12" />
+                      <path d="m7 10 5 5 5-5" />
+                      <path d="M5 21h14" />
+                    </svg>
+                  </button>
+                </li>
+              </ul>
+            </div>
+          </article>
+        </li>
+      </ul>
+    </div>
+      </div>
+    </template>
+
+    <Teleport to="body">
+      <div
+        v-if="openAsset"
+        class="fixed inset-0 z-50 flex items-end justify-center bg-squid/40 p-4 sm:items-center"
+        @click.self="closePreview"
+      >
+        <div
+          class="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="displayName(openAsset)"
+        >
+          <div class="flex items-start justify-between gap-3 px-5 py-4">
+            <div class="min-w-0">
+              <h3 class="truncate text-lg font-semibold">
+                {{ displayName(openAsset) }}
+              </h3>
+              <p class="mt-1 text-sm text-zinc-500">
+                {{ fileKind(openAsset) || "No file" }}<span v-if="openAsset.file"> · {{ formatSize(openAsset.file.sizeBytes) }}</span>
+              </p>
+              <AssetDate :value="openAsset.createdAt" />
+              <SimplifiedToggle
+                v-if="!previewing"
+                class="mt-2"
+                :checked="Boolean(openAsset.includeInSimplified)"
+                @change="toggleSimplified(openAsset, $event)"
+              />
+              <PeoplePicker
+                v-if="!previewing"
+                class="mt-2 max-w-xs"
+                compact
+                :model-value="openAsset.creator ?? ''"
+                :members="members"
+                :current-user-id="session.user?.id ?? ''"
+                @update:model-value="setCreator(openAsset, $event)"
+              />
+            </div>
+            <button
+              class="rounded-lg px-3 py-2 text-sm"
+              type="button"
+              @click="closePreview"
+            >
+              Close
+            </button>
+          </div>
+          <div
+            v-if="openAsset.palette?.role === 'group'"
+            class="mx-5 mb-5 flex-1 space-y-3 overflow-auto"
+          >
+            <p class="text-sm text-zinc-500">
+              Each color is its own asset. They stay together because they were uploaded as one palette.
+            </p>
+            <article
+              v-for="member in paletteMembers(openAsset)"
+              :key="member.id"
+              class="rounded-xl border border-zinc-200 p-3"
+            >
+              <div class="flex items-start gap-3">
+                <span
+                  class="h-14 w-14 shrink-0 rounded-lg border border-zinc-200"
+                  :style="{ backgroundColor: swatchHex(member) }"
+                />
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-start justify-between gap-2">
+                    <h4 class="truncate text-sm font-medium">
+                      {{ member.name }}
+                    </h4>
+                    <SimplifiedToggle
+                      v-if="!previewing"
+                      :checked="Boolean(member.includeInSimplified)"
+                      @change="toggleSimplified(member, $event)"
+                    />
+                    <AssetDate :value="member.createdAt" />
+                    <router-link
+                      v-if="!previewing"
+                      class="shrink-0 rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                      :to="'/admin/assets/' + member.id"
+                      aria-label="Edit"
+                      title="Edit"
+                    >
+                      <svg
+                        class="h-4 w-4"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.75"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M12 20h9" />
+                        <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                      </svg>
+                    </router-link>
+                  </div>
+                  <PeoplePicker
+                    v-if="!previewing"
+                    class="mt-2"
+                    compact
+                    :model-value="member.creator ?? ''"
+                    :members="members"
+                    :current-user-id="session.user?.id ?? ''"
+                    @update:model-value="setCreator(member, $event)"
+                  />
+                  <ul class="mt-2 space-y-1">
+                    <li
+                      v-for="color in member.colors"
+                      :key="color.label + color.value"
+                      class="flex items-center gap-2"
+                    >
+                      <span class="w-16 shrink-0 text-[10px] font-medium uppercase tracking-wide text-zinc-400">{{ color.label }}</span>
+                      <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ color.value }}</span>
+                      <button
+                        class="rounded-md p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                        type="button"
+                        :aria-label="copiedKey === member.id + ':' + color.label + ':' + color.value ? 'Copied' : 'Copy ' + color.label + ' ' + color.value"
+                        :title="copiedKey === member.id + ':' + color.label + ':' + color.value ? 'Copied' : 'Copy ' + color.label"
+                        @click="copyColor(member.id, color)"
+                      >
+                        <svg
+                          v-if="copiedKey === member.id + ':' + color.label + ':' + color.value"
+                          class="h-3.5 w-3.5"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.75"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M20 6 9 17l-5-5" />
+                        </svg>
+                        <svg
+                          v-else
+                          class="h-3.5 w-3.5"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.75"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          aria-hidden="true"
+                        >
+                          <rect
+                            x="9"
+                            y="9"
+                            width="11"
+                            height="11"
+                            rx="2"
+                          />
+                          <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+                        </svg>
+                      </button>
+                    </li>
+                    <li
+                      v-if="member.colors.length === 0"
+                      class="text-xs text-zinc-500"
+                    >
+                      No color values yet.
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </article>
+            <p
+              v-if="paletteMembers(openAsset).length === 0"
+              class="text-sm text-zinc-500"
+            >
+              This palette has no colors yet.
+            </p>
+          </div>
+          <div
+            v-else
+            class="relative mx-5 overflow-hidden rounded-xl bg-zinc-100"
+            :class="openAsset.file && isPdfFile(openAsset.file.contentType, openAsset.file.originalName)
+              ? 'h-[65vh]'
+              : colorSpecs(openAsset).length
+                ? 'flex h-48 items-center justify-center'
+                : 'flex min-h-72 flex-1 items-center justify-center'"
+          >
+            <img
+              v-if="isImage(openAsset.file)"
+              class="max-h-[60vh] max-w-full object-contain"
+              :src="'/api/admin/assets/' + openAsset.id + '/file?inline=1'"
+              :alt="displayName(openAsset)"
+            >
+            <PdfPreview
+              v-else-if="openAsset.file && isPdfFile(openAsset.file.contentType, openAsset.file.originalName)"
+              :src="'/api/admin/assets/' + openAsset.id + '/file?inline=1'"
+            />
+            <span
+              v-else-if="combinationSwatches(openAsset).length"
+              class="flex h-40 w-full"
+            >
+              <span
+                v-for="(hex, index) in combinationSwatches(openAsset)"
+                :key="hex + index"
+                class="h-full min-w-0 flex-1"
+                :style="{ backgroundColor: hex }"
+              />
+            </span>
+            <FileKindMark
+              v-else
+              :kind="fileKind(openAsset) || 'FILE'"
+            />
+          </div>
+          <ul
+            v-if="openAsset.palette?.role !== 'group' && colorSpecs(openAsset).length"
+            class="mx-5 mt-4 space-y-1"
+          >
+            <li
+              v-for="color in colorSpecs(openAsset)"
+              :key="color.label + color.value"
+              class="flex items-center gap-2"
+            >
+              <span class="w-16 shrink-0 text-[10px] font-medium uppercase tracking-wide text-zinc-400">{{ color.label }}</span>
+              <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ color.value }}</span>
+              <button
+                class="rounded-md px-2 py-1 text-xs text-zinc-500 hover:bg-zinc-100"
+                type="button"
+                @click="copyColor(openAsset.id, color)"
+              >
+                {{ copiedKey === openAsset.id + ":" + color.label + ":" + color.value ? "Copied" : "Copy" }}
+              </button>
+            </li>
+          </ul>
+          <div class="flex flex-wrap gap-2 px-5 py-4">
+            <router-link
+              v-if="openAsset.palette?.role === 'group'"
+              class="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium"
+              :to="{ path: '/admin/palettes/' + openAsset.id, query: route.query }"
+            >
+              Complete color data
+            </router-link>
+            <button
+              class="rounded-full bg-pea px-4 py-2 text-sm font-bold tracking-tight text-squid disabled:opacity-30"
+              type="button"
+              :disabled="!openAsset.file && !openAsset.link && openAsset.palette?.role !== 'group'"
+              @click="openAsset && downloadAsset(openAsset)"
+            >
+              {{ openAsset.palette?.role === "group" ? "Download colors" : openAsset.link && !openAsset.file ? "Open link" : "Download" }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <AssetUploadDialog
+      :open="uploadChoice"
+      :category-id="folderId || null"
+      :status="draftsView ? 'draft' : 'published'"
+      :allow-palette="inColorSection"
+      @close="closeUpload"
+      @busy="dialogBusy = $event"
+      @created="onAssetCreated"
+      @uploaded="openUploaded"
+      @palette="choosePalette"
+    />
+
+    <Teleport to="body">
+      <div
+        v-if="savedNotice"
+        class="fixed inset-0 z-[60] flex items-end justify-center bg-squid/40 p-4 sm:items-center"
+        @click.self="dismissSaved"
+      >
+        <div
+          class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="saved-asset-title"
+        >
+          <h2
+            id="saved-asset-title"
+            class="text-lg font-semibold"
+          >
+            Saved
+          </h2>
+          <p class="mt-2 text-sm leading-6 text-zinc-600">
+            {{ savedNotice }}
+          </p>
+          <div class="mt-5 flex justify-end">
+            <button
+              class="rounded-full bg-pea px-4 py-2 text-sm font-bold tracking-tight text-squid"
+              type="button"
+              @click="dismissSaved"
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+  </section>
+</template>

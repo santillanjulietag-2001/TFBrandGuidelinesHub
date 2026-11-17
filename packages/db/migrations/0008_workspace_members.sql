@@ -1,0 +1,2 @@
+ALTER TABLE users ADD COLUMN role text NOT NULL DEFAULT 'Member';
+ALTER TABLE users ADD COLUMN team text NOT NULL DEFAULT 'Brand';

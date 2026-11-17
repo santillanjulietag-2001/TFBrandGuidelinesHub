@@ -42,7 +42,17 @@ test("migrations create app_meta and can run twice", () => {
   const first = runMigrations(databasePath, migrationsFolder);
   const second = runMigrations(databasePath, migrationsFolder);
 
-  assert.deepEqual(first, ["0001_app_meta.sql"]);
+  assert.deepEqual(first, [
+    "0001_app_meta.sql",
+    "0002_admin_library.sql",
+    "0003_asset_files.sql",
+    "0004_guideline_pages.sql",
+    "0005_asset_details.sql",
+    "0006_assistant_sources.sql",
+    "0007_asset_creator.sql",
+    "0008_workspace_members.sql",
+    "0009_creator_from_uploader.sql",
+  ]);
   assert.deepEqual(second, []);
 
   const { sqlite } = createSqliteDatabase(databasePath);

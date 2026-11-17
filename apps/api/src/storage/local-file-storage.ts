@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { FileStorage, PutObjectInput, StoredObjectInfo } from "./file-storage.ts";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { FileStorage, PutObjectInput, PutStreamInput, StoredObjectInfo } from "./file-storage.ts";
 
 export class LocalFileStorage implements FileStorage {
   readonly driver = "local" as const;
@@ -16,21 +19,9 @@ export class LocalFileStorage implements FileStorage {
   async put(input: PutObjectInput): Promise<StoredObjectInfo> {
     const destination = this.resolveKey(input.key);
     await fs.mkdir(path.dirname(destination), { recursive: true });
+    await assertAbsent(destination);
 
-    try {
-      await fs.access(destination);
-      throw new Error("A file with this storage key already exists");
-    } catch (error) {
-      if (!isNotFound(error)) {
-        throw error;
-      }
-    }
-
-    const temporaryPath = path.join(
-      path.dirname(destination),
-      "." + path.basename(destination) + "." + randomUUID() + ".tmp",
-    );
-
+    const temporaryPath = temporaryFile(destination);
     await fs.writeFile(temporaryPath, input.body);
     await fs.rename(temporaryPath, destination);
 
@@ -38,6 +29,39 @@ export class LocalFileStorage implements FileStorage {
       key: input.key,
       size: input.body.byteLength,
       checksumSha256: checksum(input.body),
+    };
+  }
+
+  async putStream(input: PutStreamInput): Promise<StoredObjectInfo> {
+    const destination = this.resolveKey(input.key);
+    await fs.mkdir(path.dirname(destination), { recursive: true });
+    await assertAbsent(destination);
+
+    const temporaryPath = temporaryFile(destination);
+    const hash = createHash("sha256");
+    let size = 0;
+    const hasher = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        hash.update(bytes);
+        size += bytes.byteLength;
+        callback(null, bytes);
+      },
+    });
+
+    const source = input.body instanceof Readable ? input.body : Readable.from(input.body);
+    try {
+      await pipeline(source, hasher, createWriteStream(temporaryPath));
+      await fs.rename(temporaryPath, destination);
+    } catch (error) {
+      await fs.unlink(temporaryPath).catch(() => undefined);
+      throw error;
+    }
+
+    return {
+      key: input.key,
+      size,
+      checksumSha256: hash.digest("hex"),
     };
   }
 
@@ -69,6 +93,22 @@ export class LocalFileStorage implements FileStorage {
 
     return destination;
   }
+}
+
+function temporaryFile(destination: string): string {
+  return path.join(path.dirname(destination), "." + path.basename(destination) + "." + randomUUID() + ".tmp");
+}
+
+async function assertAbsent(destination: string): Promise<void> {
+  try {
+    await fs.access(destination);
+  } catch (error) {
+    if (isNotFound(error)) {
+      return;
+    }
+    throw error;
+  }
+  throw new Error("A file with this storage key already exists");
 }
 
 function checksum(body: Uint8Array): string {

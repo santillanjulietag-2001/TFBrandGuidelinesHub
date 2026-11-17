@@ -12,6 +12,16 @@ export default tseslint.config(
   {
     files: ["**/*.vue"],
     languageOptions: {
+      globals: {
+        Event: "readonly",
+        File: "readonly",
+        HTMLInputElement: "readonly",
+        KeyboardEvent: "readonly",
+        confirm: "readonly",
+        document: "readonly",
+        navigator: "readonly",
+        window: "readonly",
+      },
       parserOptions: {
         parser: tseslint.parser,
       },

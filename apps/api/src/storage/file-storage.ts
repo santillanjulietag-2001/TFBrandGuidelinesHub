@@ -4,6 +4,12 @@ export type PutObjectInput = {
   contentType: string;
 };
 
+export type PutStreamInput = {
+  key: string;
+  body: AsyncIterable<Uint8Array>;
+  contentType: string;
+};
+
 export type StoredObjectInfo = {
   key: string;
   size: number;
@@ -19,6 +25,7 @@ export interface FileStorage {
   readonly driver: "local";
   ready(): Promise<void>;
   put(input: PutObjectInput): Promise<StoredObjectInfo>;
+  putStream(input: PutStreamInput): Promise<StoredObjectInfo>;
   read(key: string): Promise<Uint8Array>;
   delete(key: string): Promise<void>;
 }

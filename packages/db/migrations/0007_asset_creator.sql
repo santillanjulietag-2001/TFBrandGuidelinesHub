@@ -1,0 +1,1 @@
+ALTER TABLE assets ADD COLUMN creator text NOT NULL DEFAULT '';

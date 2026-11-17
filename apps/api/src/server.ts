@@ -1,5 +1,9 @@
+import { randomBytes } from "node:crypto";
 import path from "node:path";
-import { createSqliteDatabase, pingDatabase, runMigrations } from "@tfhub/db";
+import { createSqliteDatabase, ensureAdmin, ensureBrandTeam, pingDatabase, runMigrations, seedSampleBrand, syncAllCombinationAssets } from "@tfhub/db";
+import { applyBrandBookPages } from "./brand-book.ts";
+import { ensureColorPalettes } from "./color-palettes.ts";
+import { hashPassword } from "./auth/passwords.ts";
 import { buildApp } from "./app.ts";
 import { assertDirectoryAvailable, loadConfig, migrationsFolder } from "./config.ts";
 import { createFileStorage } from "./storage/create-file-storage.ts";
@@ -8,14 +12,36 @@ const config = loadConfig();
 runMigrations(config.databasePath, migrationsFolder());
 assertDirectoryAvailable(config.storagePath);
 
-const { sqlite } = createSqliteDatabase(config.databasePath);
+const { db, sqlite } = createSqliteDatabase(config.databasePath);
 pingDatabase(sqlite);
+await seedSampleBrand(db);
+await applyBrandBookPages(db, sqlite);
+
+if (config.adminPassword) {
+  await ensureAdmin(db, {
+    email: config.adminEmail,
+    name: config.adminName,
+    passwordHash: await hashPassword(config.adminPassword),
+  });
+  console.log("Admin sign-in is ready for " + config.adminEmail);
+} else {
+  console.log("Set ADMIN_PASSWORD in .env before using the admin sign-in.");
+}
+
+await ensureBrandTeam(db, {
+  accountEmail: config.adminEmail,
+  invitedPasswordHash: await hashPassword(randomBytes(24).toString("base64url")),
+});
 
 const storage = createFileStorage(config.storageDriver, config.storagePath);
+await ensureColorPalettes(db, sqlite, storage);
+await syncAllCombinationAssets(db);
 const app = buildApp({
   sqlite,
+  db,
   storage,
   webOrigin: config.webOrigin,
+  cookieSecure: config.cookieSecure,
 });
 
 const close = async () => {
