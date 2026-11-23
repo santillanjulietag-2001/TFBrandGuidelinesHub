@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import AssetDate from "../../components/AssetDate.vue";
 import FileKindMark from "../../components/FileKindMark.vue";
+import { inlineFileSrc, isPreviewImage } from "../../file-url";
+import { packedFiles, packedLinks } from "../../pack";
 import type { PublicAsset } from "./LibraryLayout.vue";
 
 const props = defineProps<{
@@ -11,6 +13,14 @@ const props = defineProps<{
 }>();
 
 defineEmits<{ open: []; download: [] }>();
+
+function embedHref(asset: PublicAsset): string {
+  if (asset.link) {
+    return asset.link;
+  }
+  const links = packedLinks(asset);
+  return links.length > 0 && packedFiles(asset).length === 0 ? links[0]?.href ?? "" : "";
+}
 
 function kindOf(asset: PublicAsset): string {
   if (asset.combination) {
@@ -27,23 +37,25 @@ function kindOf(asset: PublicAsset): string {
   return raw === "JPEG" ? "JPG" : raw.slice(0, 8);
 }
 
-function imageType(contentType: string): boolean {
-  return contentType === "image/jpeg"
-    || contentType === "image/png"
-    || contentType === "image/gif"
-    || contentType === "image/webp"
-    || contentType === "image/svg+xml";
+function imageType(contentType: string, name = ""): boolean {
+  return isPreviewImage(contentType, name);
 }
 
 function caption(asset: PublicAsset): string {
   if (asset.palette?.role === "group") {
     return "Palette";
   }
+  if (asset.palette?.role === "member") {
+    return "Color";
+  }
   if (asset.combination) {
     return "Color combination";
   }
   if (!asset.file && asset.link) {
     return "Link";
+  }
+  if (asset.pack) {
+    return "Pack";
   }
   if (!asset.file && asset.fonts.some((font) => font.file)) {
     return "Typography";
@@ -66,10 +78,15 @@ function swatchHex(asset: PublicAsset): string {
       @click="$emit('open')"
     >
       <span class="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-zinc-100">
+        <span
+          v-if="props.asset.palette?.role === 'member'"
+          class="block h-full w-full"
+          :style="{ backgroundColor: swatchHex(props.asset) }"
+        />
         <img
-          v-if="props.asset.file && imageType(props.asset.file.contentType)"
+          v-else-if="props.asset.file && imageType(props.asset.file.contentType, props.asset.file.originalName)"
           class="h-full w-full object-cover"
-          :src="'/api/library/assets/' + props.asset.id + '/file?inline=1'"
+          :src="inlineFileSrc('/api/library/assets/' + props.asset.id + '/file', props.asset.file)"
           :alt="props.asset.name"
         >
         <span
@@ -117,12 +134,12 @@ function swatchHex(asset: PublicAsset): string {
         <AssetDate :value="props.asset.createdAt" />
       </div>
       <button
-        class="shrink-0 rounded-full bg-pea px-3 py-1.5 text-xs font-bold tracking-tight text-squid disabled:opacity-40"
+        class="btn-download"
         type="button"
-        :disabled="!props.asset.file && !props.asset.link"
+        :disabled="!props.asset.file && !props.asset.link && packedFiles(props.asset).length === 0 && packedLinks(props.asset).length === 0"
         @click="$emit('download')"
       >
-        {{ props.asset.link && !props.asset.file ? "Open" : "Download" }}
+        {{ embedHref(props.asset) ? "Copy code" : props.asset.link && !props.asset.file && packedFiles(props.asset).length === 0 || (!props.asset.file && packedFiles(props.asset).length === 0 && packedLinks(props.asset).length) ? "Open" : "Download" }}
       </button>
     </div>
   </article>

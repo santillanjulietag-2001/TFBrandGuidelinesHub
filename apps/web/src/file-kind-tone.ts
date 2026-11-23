@@ -33,7 +33,9 @@ const TONES: Record<string, FileKindTone> = {
   ZIP: { background: "#dce6ee", color: "#3e5260" },
   TXT: { background: "#f0ede0", color: "#5c5844" },
   TYPE: { background: "#f6f0c8", color: "#5e5818" },
+  PACK: { background: "#d7f3c4", color: "#2f5a18" },
   LINK: { background: "#d0eef6", color: "#1e5e6c" },
+  PALETTE: { background: "#e4f6cc", color: "#4a6418" },
   COMBINATION: { background: "#e4f6cc", color: "#4a6418" },
   MIX: { background: "#e4f6cc", color: "#4a6418" },
   FILE: { background: "#e8ede0", color: "#525848" },
@@ -42,6 +44,49 @@ const TONES: Record<string, FileKindTone> = {
 const ALIASES: Record<string, string> = {
   JPEG: "JPG",
 };
+
+export const ASSET_TYPE_ORDER = [
+  "PNG",
+  "JPG",
+  "SVG",
+  "GIF",
+  "WEBP",
+  "TIFF",
+  "PSD",
+  "AI",
+  "EPS",
+  "PDF",
+  "INDD",
+  "FIG",
+  "SKETCH",
+  "PPTX",
+  "KEY",
+  "DOCX",
+  "MP4",
+  "MOV",
+  "OTF",
+  "TTF",
+  "WOFF",
+  "WOFF2",
+  "ZIP",
+  "TXT",
+  "TYPE",
+  "PACK",
+  "LINK",
+  "PALETTE",
+  "COMBINATION",
+];
+
+export function presentAssetTypes(kinds: Iterable<string>): string[] {
+  const present = new Set<string>();
+  for (const kind of kinds) {
+    if (kind) {
+      present.add(kind);
+    }
+  }
+  const extras = [...present].filter((kind) => !ASSET_TYPE_ORDER.includes(kind)).sort();
+  return [...ASSET_TYPE_ORDER.filter((kind) => present.has(kind)), ...extras];
+}
 
 export function fileKindTone(kind: string): FileKindTone {
   const normalized = kind.trim().toUpperCase();

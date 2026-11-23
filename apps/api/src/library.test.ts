@@ -114,6 +114,7 @@ test("the public library shows published files and hides drafts", async () => {
     const file = await app.inject({ method: "GET", url: "/api/library/assets/" + publishedId + "/file" });
     assert.equal(file.statusCode, 200);
     assert.equal(file.body, "hello-public");
+    assert.equal(file.headers["cache-control"], "no-store");
 
     const blocked = await app.inject({ method: "GET", url: "/api/library/assets/" + draftId + "/file" });
     assert.equal(blocked.statusCode, 404);
@@ -151,7 +152,7 @@ test("the public library shows published files and hides drafts", async () => {
     };
     assert.deepEqual(
       outlines.outlines.find((outline) => outline.categoryId === logos.id)?.sections,
-      [{ id: "concept", title: "Concept" }],
+      [{ id: "concept", title: "Concept", assetIds: [] }],
     );
     assert.equal(outlines.outlines.some((outline) => outline.categoryId === hidden.json().id), false);
 

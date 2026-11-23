@@ -8,7 +8,7 @@ const session = useSessionStore();
 const router = useRouter();
 const mode = ref<"sign-in" | "create">("sign-in");
 const name = ref("");
-const email = ref("admin@example.com");
+const email = ref("jusantillan@thefork.com");
 const password = ref("");
 const showPassword = ref(false);
 const error = ref("");
@@ -22,7 +22,7 @@ function showSignIn(): void {
 function showCreate(): void {
   mode.value = "create";
   error.value = "";
-  if (email.value === "admin@example.com") {
+  if (email.value === "jusantillan@thefork.com") {
     email.value = "";
   }
 }

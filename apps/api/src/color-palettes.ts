@@ -23,6 +23,7 @@ type Swatch = {
   rgb: string;
   cmyk: string;
   pantone?: string;
+  ral?: string;
 };
 
 const PRIMARY: Swatch[] = [
@@ -32,20 +33,20 @@ const PRIMARY: Swatch[] = [
 ];
 
 const SECONDARY: Swatch[] = [
-  { name: "Blueberry", hex: "56D0FF", rgb: "86 208 255", cmyk: "58 0 0 0", pantone: "2985 C" },
-  { name: "Grape", hex: "0096FF", rgb: "0 150 255", cmyk: "86 21 0 0", pantone: "2193 C" },
-  { name: "Blackberry", hex: "332D80", rgb: "51 45 128", cmyk: "100 98 0 0", pantone: "3591 C" },
-  { name: "Tangerine", hex: "FF970A", rgb: "255 151 10", cmyk: "0 34 94 0", pantone: "7409 C" },
-  { name: "Carrot", hex: "F16601", rgb: "241 102 1", cmyk: "0 63 100 0", pantone: "152 C" },
-  { name: "Pumpkin", hex: "934500", rgb: "147 69 0", cmyk: "0 74 96 46", pantone: "1525 C" },
-  { name: "Rhubarb", hex: "FFB4EC", rgb: "255 180 236", cmyk: "3 39 0 0", pantone: "230 C" },
-  { name: "Radish", hex: "FF6ECC", rgb: "255 110 204", cmyk: "14 76 0 0", pantone: "2375 C" },
-  { name: "Pomegranate", hex: "80293F", rgb: "128 41 63", cmyk: "0 100 29 44", pantone: "208 C" },
+  { name: "Blueberry", hex: "56D0FF", rgb: "86 208 255", cmyk: "58 0 0 0", pantone: "2985 C", ral: "250 70 30" },
+  { name: "Grape", hex: "0096FF", rgb: "0 150 255", cmyk: "86 21 0 0", pantone: "2193 C", ral: "5012" },
+  { name: "Blackberry", hex: "332D80", rgb: "51 45 128", cmyk: "100 88 0 0", pantone: "3581 C", ral: "5002" },
+  { name: "Tangerine", hex: "FCAE18", rgb: "252 174 24", cmyk: "0 34 94 0", pantone: "7409 C", ral: "1033" },
+  { name: "Carrot", hex: "F17401", rgb: "241 116 1", cmyk: "0 63 100 0", pantone: "152 C", ral: "2011" },
+  { name: "Pumpkin", hex: "963E02", rgb: "150 62 2", cmyk: "0 74 96 46", pantone: "1525 C", ral: "2001" },
+  { name: "Rhubarb", hex: "FFB4EC", rgb: "255 180 236", cmyk: "3 39 0 0", pantone: "230 C", ral: "340 70 30" },
+  { name: "Radish", hex: "FF6ECC", rgb: "255 110 204", cmyk: "14 76 0 0", pantone: "2375 C", ral: "4005" },
+  { name: "Pomegranate", hex: "80293F", rgb: "128 41 63", cmyk: "0 100 29 44", pantone: "208 C", ral: "4002" },
 ];
 
 const NEUTRAL: Swatch[] = [
-  { name: "Squid", hex: "020F19", rgb: "2 15 25", cmyk: "0 0 0 100" },
-  { name: "Parsnip", hex: "FFFFEC", rgb: "255 255 236", cmyk: "0 0 11 0" },
+  { name: "Squid", hex: "020F19", rgb: "2 15 25", cmyk: "0 0 0 100", pantone: "No Pantone - Recommend use of CMYK", ral: "9017" },
+  { name: "Parsnip", hex: "FFFFEC", rgb: "255 255 236", cmyk: "0 0 11 0", pantone: "No Pantone - Recommend use of CMYK", ral: "1013" },
 ];
 
 const PALETTES: { name: string; sectionId: string; swatches: Swatch[] }[] = [
@@ -61,6 +62,10 @@ export async function ensureColorPalettes(
   sqlite: DatabaseSync,
   storage: FileStorage,
 ): Promise<void> {
+  const marker = sqlite.prepare("SELECT value FROM app_meta WHERE key = ?").get(MARKER_KEY) as { value: string } | undefined;
+  if (marker?.value === MARKER_VERSION) {
+    return;
+  }
   const brand = await getSampleBrand(db);
   const user = sqlite.prepare("SELECT id FROM users ORDER BY created_at ASC LIMIT 1").get() as { id: string } | undefined;
   if (!brand || !user) {
@@ -81,11 +86,6 @@ export async function ensureColorPalettes(
       swatches: palette.swatches,
     });
     linked.push({ sectionId: palette.sectionId, group });
-  }
-
-  const marker = sqlite.prepare("SELECT value FROM app_meta WHERE key = ?").get(MARKER_KEY) as { value: string } | undefined;
-  if (marker?.value === MARKER_VERSION) {
-    return;
   }
 
   const parsed = guidelinePageSchema.safeParse(structuredClone(BRAND_GUIDELINE_PAGES.Color));
@@ -195,6 +195,9 @@ function colorValues(swatch: Swatch): { name: string; colors: { label: string; v
   ];
   if (swatch.pantone) {
     colors.push({ label: "Pantone", value: swatch.pantone });
+  }
+  if (swatch.ral) {
+    colors.push({ label: "RAL", value: swatch.ral });
   }
   return { name: swatch.name, colors };
 }

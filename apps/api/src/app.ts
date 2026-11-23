@@ -5,7 +5,10 @@ import { healthResponseSchema } from "@tfhub/shared";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import { registerAdminRoutes } from "./routes/admin.ts";
+import type { AssistantCompletion } from "./assistant/model.ts";
+import type { FillerDraft } from "./filler/plan.ts";
 import { registerAssistantRoutes } from "./routes/assistant.ts";
+import { registerFillerRoutes } from "./routes/filler.ts";
 import { registerHomeRoutes } from "./routes/home.ts";
 import { registerLibraryRoutes } from "./routes/library.ts";
 import type { FileStorage } from "./storage/file-storage.ts";
@@ -16,6 +19,8 @@ export type AppDependencies = {
   storage: FileStorage;
   webOrigin: string;
   cookieSecure: boolean;
+  complete?: AssistantCompletion;
+  fill?: FillerDraft;
 };
 
 export function buildApp(dependencies: AppDependencies): FastifyInstance {
@@ -56,6 +61,12 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
   registerAssistantRoutes(app, {
     db: dependencies.db,
     storage: dependencies.storage,
+    complete: dependencies.complete,
+  });
+  registerFillerRoutes(app, {
+    db: dependencies.db,
+    storage: dependencies.storage,
+    draft: dependencies.fill,
   });
   registerHomeRoutes(app, {
     db: dependencies.db,

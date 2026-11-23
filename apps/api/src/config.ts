@@ -21,6 +21,9 @@ export type AppConfig = {
   adminEmail: string;
   adminName: string;
   adminPassword: string;
+  assistantApiKey: string;
+  assistantBaseUrl: string;
+  assistantModel: string;
 };
 
 function assertOutsidePublicWeb(repoRoot: string, targetPath: string, label: string): void {
@@ -54,6 +57,9 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     adminEmail: env.ADMIN_EMAIL?.trim() || "admin@example.com",
     adminName: env.ADMIN_NAME?.trim() || "Julieta Santillan",
     adminPassword: env.ADMIN_PASSWORD ?? "",
+    assistantApiKey: env.ASSISTANT_API_KEY?.trim() ?? "",
+    assistantBaseUrl: env.ASSISTANT_BASE_URL?.trim() || "https://api.openai.com/v1",
+    assistantModel: env.ASSISTANT_MODEL?.trim() || "gpt-4o-mini",
   };
 }
 

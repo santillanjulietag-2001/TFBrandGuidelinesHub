@@ -17,6 +17,7 @@ const emit = defineEmits<{
   created: [asset: UploadedAsset];
   uploaded: [assets: UploadedAsset[]];
   palette: [];
+  pack: [];
 }>();
 
 const dragging = ref(false);
@@ -196,7 +197,7 @@ async function saveLink(): Promise<void> {
         </form>
         <template v-else>
           <p class="mt-2 text-sm leading-6 text-zinc-600">
-            Each file becomes its own asset. Any file type is allowed.
+            Each file becomes its own asset. A pack keeps one cover and several files that download together as a zip.
           </p>
           <div
             class="mt-4 rounded-2xl border-2 border-dashed px-4 py-8 text-center"
@@ -238,6 +239,13 @@ async function saveLink(): Promise<void> {
               @click="emit('palette')"
             >
               Color palette
+            </button>
+            <button
+              class="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium"
+              type="button"
+              @click="emit('pack')"
+            >
+              Create a pack
             </button>
             <button
               class="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium"

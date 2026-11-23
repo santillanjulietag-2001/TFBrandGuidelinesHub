@@ -12,7 +12,10 @@ type ProposedPage = {
 };
 type AppliedPage = { id: string; name: string; palette: "created" | "existing" | "none" };
 
-const props = defineProps<{ open: boolean }>();
+const props = withDefaults(defineProps<{ open?: boolean; embedded?: boolean }>(), {
+  open: false,
+  embedded: false,
+});
 const emit = defineEmits<{ close: []; applied: [] }>();
 
 const dragging = ref(false);
@@ -39,6 +42,16 @@ function requestClose(): void {
     return;
   }
   emit("close");
+}
+
+function finish(): void {
+  if (props.embedded) {
+    pages.value = [];
+    applied.value = [];
+    error.value = "";
+    return;
+  }
+  requestClose();
 }
 
 async function takeFile(file: File | null): Promise<void> {
@@ -97,19 +110,25 @@ function sectionCount(page: ProposedPage): number {
 </script>
 
 <template>
-  <Teleport to="body">
+  <Teleport
+    to="body"
+    :disabled="embedded"
+  >
     <div
-      v-if="open"
-      class="fixed inset-0 z-50 flex items-end justify-center bg-squid/40 p-4 sm:items-center"
+      v-if="embedded || open"
+      :class="embedded ? '' : 'fixed inset-0 z-50 flex items-end justify-center bg-squid/40 p-4 sm:items-center'"
       @click.self="requestClose"
     >
       <div
-        class="flex max-h-[85vh] w-full max-w-lg flex-col rounded-2xl bg-white p-5 shadow-xl"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="brand-manual-title"
+        class="flex max-h-[85vh] w-full flex-col bg-white p-5"
+        :class="embedded ? 'rounded-2xl border border-zinc-200' : 'max-w-lg rounded-2xl shadow-xl'"
+        :role="embedded ? 'region' : 'dialog'"
+        :aria-modal="embedded ? undefined : true"
+        :aria-labelledby="embedded ? undefined : 'brand-manual-title'"
+        :aria-label="embedded ? 'Upload the manual' : undefined"
       >
         <h3
+          v-if="!embedded || applied.length"
           id="brand-manual-title"
           class="text-lg font-semibold"
         >
@@ -143,7 +162,7 @@ function sectionCount(page: ProposedPage): number {
           <button
             class="rounded-full bg-pea px-4 py-2 text-sm font-bold tracking-tight text-squid"
             type="button"
-            @click="requestClose"
+            @click="finish"
           >
             Close
           </button>

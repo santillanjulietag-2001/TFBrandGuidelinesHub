@@ -58,6 +58,16 @@ export const categoryUpdateSchema = z.object({
   visibility: categoryVisibilitySchema.optional(),
 });
 
+export const categoryCoverSchema = z.union([
+  z.object({
+    storageKey: z.string().regex(/^(pages|covers)\/[A-Za-z0-9-]+$/),
+    contentType: z.enum(["image/jpeg", "image/png", "image/gif", "image/webp", "image/svg+xml"]),
+  }),
+  z.object({
+    assetId: z.string().min(1).max(80),
+  }),
+]);
+
 export const reorderCategoriesSchema = z.object({
   parentId: z.string().nullable(),
   orderedIds: z.array(z.string()).min(1),
@@ -82,6 +92,12 @@ export const guidelineImageSchema = z.object({
   storageKey: z.string().regex(/^pages\/[A-Za-z0-9-]+$/),
   originalName: z.string().min(1).max(180),
   contentType: z.enum(["image/jpeg", "image/png", "image/gif", "image/webp"]),
+  blockId: z.string().min(1).max(80).optional(),
+});
+
+export const guidelineGroupSchema = z.object({
+  id: z.string().min(1).max(80),
+  name: z.string().trim().min(1).max(40),
 });
 
 export const guidelineFileSchema = z.object({
@@ -93,6 +109,8 @@ export const guidelineFileSchema = z.object({
   sizeBytes: z.number().int().nonnegative(),
   colors: z.array(colorValueSchema).max(12).optional().default([]),
   styles: z.array(z.string().trim().min(1).max(40)).max(24).optional().default([]),
+  groupId: z.string().min(1).max(80).optional(),
+  blockId: z.string().min(1).max(80).optional(),
 }).refine((file) => Boolean(file.storageKey) !== Boolean(file.assetId), {
   message: "A file comes from an upload or from the library.",
 });
@@ -120,6 +138,7 @@ function layoutBlockId(sectionId: string, suffix: string): string {
 
 export function layoutBlocks(section: {
   id: string;
+  title?: string;
   kind?: string;
   body?: string;
   blocks?: Array<{ id?: string; type?: string; body?: string }>;
@@ -127,10 +146,11 @@ export function layoutBlocks(section: {
   files?: unknown[];
   combinations?: unknown[];
 }): GuidelineBlock[] {
+  const pageTitle = (section.title ?? "").trim().slice(0, 120);
   const incoming = section.blocks ?? [];
   if (incoming.length === 0) {
     const blocks: GuidelineBlock[] = [
-      { id: layoutBlockId(section.id, "title"), type: "title", body: "" },
+      { id: layoutBlockId(section.id, "title"), type: "title", body: pageTitle },
       { id: layoutBlockId(section.id, "text"), type: "text", body: (section.body ?? "").slice(0, 32000) },
     ];
     if (section.kind === "files") {
@@ -153,9 +173,11 @@ export function layoutBlocks(section: {
   }
 
   const next: GuidelineBlock[] = [];
-  let hasTitle = false;
+  let titles = 0;
   let texts = 0;
-  const seen = { assets: false, pictures: false, combinations: false };
+  let pictures = 0;
+  let assets = 0;
+  let hasCombinations = false;
   for (const block of incoming) {
     if (!block || !guidelineBlockTypes.includes(block.type as (typeof guidelineBlockTypes)[number])) {
       continue;
@@ -163,35 +185,84 @@ export function layoutBlocks(section: {
     const type = block.type as GuidelineBlock["type"];
     const id = block.id && block.id.length <= 80 ? block.id : layoutBlockId(section.id, type + "-" + next.length);
     if (type === "title") {
-      if (hasTitle) {
+      if (titles >= 8) {
         continue;
       }
-      hasTitle = true;
-      next.push({ id, type, body: "" });
+      titles += 1;
+      next.push({ id, type, body: (block.body ?? "").trim().slice(0, 120) });
     } else if (type === "text") {
       if (texts >= 8) {
         continue;
       }
       texts += 1;
       next.push({ id, type, body: (block.body ?? "").slice(0, 32000) });
-    } else if (!seen[type]) {
-      seen[type] = true;
+    } else if (type === "pictures") {
+      if (pictures >= 8) {
+        continue;
+      }
+      pictures += 1;
+      next.push({ id, type, body: "" });
+    } else if (type === "assets") {
+      if (assets >= 8) {
+        continue;
+      }
+      assets += 1;
+      next.push({ id, type, body: "" });
+    } else if (!hasCombinations) {
+      hasCombinations = true;
       next.push({ id, type, body: "" });
     }
   }
-  if (!hasTitle) {
-    next.unshift({ id: layoutBlockId(section.id, "title"), type: "title", body: "" });
+  if (titles === 0) {
+    next.unshift({ id: layoutBlockId(section.id, "title"), type: "title", body: pageTitle });
+  } else {
+    const firstTitle = next.find((block) => block.type === "title");
+    if (firstTitle && !firstTitle.body && pageTitle) {
+      firstTitle.body = pageTitle;
+    }
   }
-  if ((section.files?.length ?? 0) > 0 && !seen.assets) {
+  if ((section.files?.length ?? 0) > 0 && assets === 0) {
     next.push({ id: layoutBlockId(section.id, "assets"), type: "assets", body: "" });
   }
-  if ((section.images?.length ?? 0) > 0 && !seen.pictures) {
+  if ((section.images?.length ?? 0) > 0 && pictures === 0) {
     next.push({ id: layoutBlockId(section.id, "pictures"), type: "pictures", body: "" });
   }
-  if ((section.kind === "combinations" || (section.combinations?.length ?? 0) > 0) && !seen.combinations) {
+  if ((section.kind === "combinations" || (section.combinations?.length ?? 0) > 0) && !hasCombinations) {
     next.push({ id: layoutBlockId(section.id, "combinations"), type: "combinations", body: "" });
   }
   return next.slice(0, 16);
+}
+
+function ownedByBlock<T extends { blockId?: string }>(
+  items: T[],
+  blocks: Array<{ id: string; type: string }>,
+  blockId: string,
+  type: string,
+): T[] {
+  const ids = blocks.filter((block) => block.type === type).map((block) => block.id);
+  const firstId = ids[0] ?? "";
+  return items.filter((item) => {
+    if (item.blockId && ids.includes(item.blockId)) {
+      return item.blockId === blockId;
+    }
+    return blockId === firstId;
+  });
+}
+
+export function imagesForBlock<T extends { blockId?: string }>(
+  images: T[],
+  blocks: Array<{ id: string; type: string }>,
+  blockId: string,
+): T[] {
+  return ownedByBlock(images, blocks, blockId, "pictures");
+}
+
+export function filesForBlock<T extends { blockId?: string }>(
+  files: T[],
+  blocks: Array<{ id: string; type: string }>,
+  blockId: string,
+): T[] {
+  return ownedByBlock(files, blocks, blockId, "assets");
 }
 
 export const guidelineSectionSchema = z.object({
@@ -202,12 +273,21 @@ export const guidelineSectionSchema = z.object({
   images: z.array(guidelineImageSchema).max(12).default([]),
   files: z.array(guidelineFileSchema).max(40).default([]),
   combinations: z.array(guidelineCombinationSchema).max(30).default([]),
+  groups: z.array(guidelineGroupSchema).max(40).default([]),
   blocks: z.array(guidelineBlockSchema).max(16).optional(),
+  parentId: z.string().min(1).max(80).optional(),
 });
 
 export const guidelinePageSchema = z.object({
   intro: z.string().max(16000),
   sections: z.array(guidelineSectionSchema).max(30),
+});
+
+export const moveSectionsSchema = z.object({
+  toCategoryId: z.string().min(1).max(80),
+  sectionIds: z.array(z.string().min(1).max(80)).min(1).max(30),
+  index: z.number().int().min(0),
+  sections: z.array(guidelineSectionSchema).max(30).optional(),
 });
 
 export type GuidelinePage = z.infer<typeof guidelinePageSchema>;
@@ -254,6 +334,55 @@ export function normalizeAssetLink(value: string): string | null {
   return url.href;
 }
 
+export function embedStylesheetHref(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return "";
+  }
+  const attr = trimmed.match(/href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+  const imported = trimmed.match(/@import\s+(?:url\(\s*)?["']([^"']+)["']/i);
+  let candidate = attr?.[1] || attr?.[2] || attr?.[3] || "";
+  if (!candidate && imported) {
+    candidate = imported[1] ?? "";
+  }
+  if (!candidate) {
+    candidate = trimmed;
+  }
+  if (candidate.startsWith("//")) {
+    candidate = "https:" + candidate;
+  }
+  return normalizeAssetLink(candidate);
+}
+
+export function embedLinkName(href: string): string {
+  const host = (href.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[/?#]/)[0] ?? "").replace(/^www\./, "");
+  if (host === "use.typekit.net" || host.endsWith(".typekit.net")) {
+    return "Adobe Fonts";
+  }
+  if (host === "fonts.googleapis.com" || host === "fonts.gstatic.com") {
+    return "Google Fonts";
+  }
+  return host.slice(0, 80) || "Web font";
+}
+
+export function embedCode(href: string): string {
+  return '<link rel="stylesheet" href="' + href + '">';
+}
+
+export const downloadWriteSchema = z.object({
+  id: z.string().trim().regex(/^[A-Za-z0-9-]{1,80}$/),
+  name: z.string().trim().min(1).max(80),
+  href: z.string().max(4000).optional(),
+}).superRefine((download, context) => {
+  if (download.href !== undefined && embedStylesheetHref(download.href) === null) {
+    context.addIssue({ code: "custom", message: "Use an http or https link.", path: ["href"] });
+  }
+}).transform((download) => ({
+  id: download.id,
+  name: download.name,
+  ...(download.href !== undefined ? { href: embedStylesheetHref(download.href) ?? "" } : {}),
+}));
+
 export const assetWriteSchema = z.object({
   name: z.string().trim().min(1).max(180),
   creator: z.string().trim().max(180).optional(),
@@ -267,6 +396,8 @@ export const assetWriteSchema = z.object({
   tags: z.array(z.string()).optional(),
   colors: z.array(colorValueSchema).max(12).optional(),
   fonts: z.array(fontStyleWriteSchema).max(24).optional(),
+  pack: z.boolean().optional(),
+  downloads: z.array(downloadWriteSchema).max(40).optional(),
   link: z.string().max(2000).optional(),
 }).superRefine((asset, context) => {
   const ids = new Set<string>();
@@ -276,6 +407,14 @@ export const assetWriteSchema = z.object({
       return;
     }
     ids.add(font.id);
+  }
+  const downloadIds = new Set<string>();
+  for (const download of asset.downloads ?? []) {
+    if (downloadIds.has(download.id)) {
+      context.addIssue({ code: "custom", message: "Each downloadable file needs its own id.", path: ["downloads"] });
+      return;
+    }
+    downloadIds.add(download.id);
   }
   if (asset.link !== undefined && normalizeAssetLink(asset.link) === null) {
     context.addIssue({ code: "custom", message: "Use an http or https link.", path: ["link"] });
@@ -289,3 +428,11 @@ export { defaultHomeScreen, homeCardSchema, homeScreenInputSchema } from "./home
 export type { HomeCard, HomeScreenInput } from "./home-screen.ts";
 export { BRAND_GUIDELINE_PAGES, BRAND_GUIDELINE_VERSION } from "./brand-guidelines.ts";
 export type { BrandGuidelineDocument } from "./brand-guidelines.ts";
+export {
+  placeSectionDrop,
+  releaseSection,
+  reorderWithinLevel,
+  sectionParentId,
+  sectionRows,
+} from "./section-nest.ts";
+export type { Nestable } from "./section-nest.ts";

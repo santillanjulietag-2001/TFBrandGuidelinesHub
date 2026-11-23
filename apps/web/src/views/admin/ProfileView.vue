@@ -40,7 +40,7 @@ const uploaded = computed(() => {
     return [];
   }
   return assets.value
-    .filter((asset) => assetByMember(asset, member) && !asset.tags.includes("download") && asset.palette?.role !== "member")
+    .filter((asset) => assetByMember(asset, member) && !asset.tags.includes("download"))
     .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
 });
 
@@ -158,7 +158,7 @@ onMounted(() => {
               <span class="block truncate font-medium">{{ asset.name }}</span>
               <span class="block truncate text-xs text-stone-500">{{ folderName(asset.categoryId) }}</span>
             </span>
-            <span class="shrink-0 text-xs text-stone-500">{{ asset.file ? "File" : "No file" }}</span>
+            <span class="shrink-0 text-xs text-stone-500">{{ asset.palette?.role === "member" ? "Color" : asset.palette?.role === "group" ? "Palette" : asset.file ? "File" : "No file" }}</span>
           </router-link>
         </li>
       </ul>

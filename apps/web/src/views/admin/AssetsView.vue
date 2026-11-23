@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { embedCode } from "@tfhub/shared";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -13,7 +14,10 @@ import NewAssetTile from "../../components/NewAssetTile.vue";
 import PdfPreview from "../../components/PdfPreview.vue";
 import PeoplePicker from "../../components/PeoplePicker.vue";
 import SimplifiedToggle from "../../components/SimplifiedToggle.vue";
-import { beginDownload, isPdfFile, openDownload } from "../../download";
+import { beginDownload, fileExtension, isPdfFile, openDownload } from "../../download";
+import { archivePath, downloadExtensionLabel, packedFilePath, packedFiles, packedLinks, type PackedFile, zipFileName } from "../../pack";
+import { presentAssetTypes } from "../../file-kind-tone";
+import { inlineFileSrc, isPreviewImage } from "../../file-url";
 import { useFileLayout } from "../../file-layout";
 import { assetByMember, creatorName, sortMembers, type WorkspaceMember } from "../../members";
 import { useCategoriesStore, type LibraryCategory } from "../../stores/categories";
@@ -39,41 +43,13 @@ type Asset = {
   tags: string[];
   colors: ColorValue[];
   fonts: FontStyle[];
+  downloads?: { id: string; name: string; href?: string | null; file: AssetFile }[];
+  pack?: boolean;
   file: AssetFile;
   palette?: PaletteLink;
   link?: string | null;
   combination?: CombinationLink;
 };
-
-const DESIGN_TYPES = [
-  "PNG",
-  "JPG",
-  "SVG",
-  "GIF",
-  "WEBP",
-  "TIFF",
-  "PSD",
-  "AI",
-  "EPS",
-  "PDF",
-  "INDD",
-  "FIG",
-  "SKETCH",
-  "PPTX",
-  "KEY",
-  "DOCX",
-  "MP4",
-  "MOV",
-  "OTF",
-  "TTF",
-  "WOFF",
-  "WOFF2",
-  "ZIP",
-  "TXT",
-  "TYPE",
-  "LINK",
-  "COMBINATION",
-];
 
 const route = useRoute();
 const router = useRouter();
@@ -84,7 +60,7 @@ const assets = ref<Asset[]>([]);
 const members = ref<WorkspaceMember[]>([]);
 const query = ref("");
 const assetType = ref("all");
-const tag = ref("all");
+const subcategory = ref("all");
 const sort = ref("folder");
 const layout = useFileLayout();
 const closedGroups = ref<string[]>([]);
@@ -102,6 +78,7 @@ function measureChrome(): void {
 }
 const copiedKey = ref("");
 const openAsset = ref<Asset | null>(null);
+const duplicatingAsset = ref(false);
 const uploadChoice = ref(false);
 const uploadingFiles = ref(false);
 const dialogBusy = ref(false);
@@ -109,6 +86,8 @@ const splitting = ref(false);
 const paletteInput = ref<HTMLInputElement | null>(null);
 
 const folderId = computed(() => (typeof route.query.folder === "string" ? route.query.folder : ""));
+const pageAssetIds = ref<string[]>([]);
+const pageSections = ref<{ id: string; title: string; assetIds: string[] }[] | null>(null);
 const creatorFilter = computed({
   get(): string {
     return typeof route.query.creator === "string" ? route.query.creator : "all";
@@ -141,6 +120,9 @@ const shareError = ref("");
 const shareUrl = computed(() => (share.value.token ? window.location.origin + "/share/" + share.value.token : ""));
 
 watch(folderId, () => {
+  pageAssetIds.value = [];
+  pageSections.value = null;
+  subcategory.value = "all";
   previewing.value = false;
   openAsset.value = null;
   void nextTick(measureChrome);
@@ -166,15 +148,14 @@ const folderName = computed(() => {
   return categories.value.find((category) => category.id === folderId.value)?.name ?? "Assets";
 });
 
-const types = computed(() => {
-  const extras = new Set<string>();
-  for (const asset of assets.value) {
-    const kind = fileKind(asset);
-    if (kind && !DESIGN_TYPES.includes(kind)) {
-      extras.add(kind);
-    }
+const types = computed(() => presentAssetTypes(
+  assets.value.flatMap((asset) => (listedHere(asset) ? [fileKind(asset)] : [])),
+));
+
+watch(types, (kinds) => {
+  if (assetType.value !== "all" && !kinds.includes(assetType.value)) {
+    assetType.value = "all";
   }
-  return [...DESIGN_TYPES, ...[...extras].sort()];
 });
 
 const orderedFolders = computed(() => {
@@ -197,7 +178,7 @@ const groups = computed(() => groupRows(visible.value, sort.value));
 
 const stakeholderAssets = computed(() =>
   assets.value
-    .filter((asset) => asset.status === "published" && !asset.tags.includes("download") && asset.palette?.role !== "member" && folderIsPublic(asset.categoryId))
+    .filter((asset) => asset.status === "published" && !asset.tags.includes("download") && folderIsPublic(asset.categoryId))
     .sort((left, right) => compareAssets(left, right, "folder")),
 );
 
@@ -210,43 +191,46 @@ const stakeholderGroups = computed(() => {
   return [{ id: "recommended", label: "Recommended", assets: recommended }, ...groups];
 });
 
-const tags = computed(() => {
-  const found = new Set<string>();
-  for (const asset of assets.value) {
-    for (const item of asset.tags) {
-      if (item !== "download") {
-        found.add(item);
-      }
-    }
+const subcategoryChoices = computed(() => {
+  if (folderId.value) {
+    const sections = pageSections.value ?? (library.outlines[folderId.value] ?? []).map((section) => ({
+      id: section.id,
+      title: section.title,
+      assetIds: section.assetIds ?? [],
+    }));
+    return sections.map((section) => ({
+      id: section.id,
+      label: section.title,
+      assetIds: section.assetIds,
+    }));
   }
-  return [...found].sort();
+  return orderedFolders.value.flatMap((category) => (library.outlines[category.id] ?? []).map((section) => ({
+    id: category.id + ":" + section.id,
+    label: category.name + " / " + section.title,
+    assetIds: section.assetIds ?? [],
+  })));
+});
+
+watch(subcategoryChoices, (choices) => {
+  if (subcategory.value !== "all" && !choices.some((choice) => choice.id === subcategory.value)) {
+    subcategory.value = "all";
+  }
 });
 
 const visible = computed(() => {
   const needle = query.value.trim().toLowerCase();
   const rows = assets.value.filter((asset) => {
-    if (asset.tags.includes("download") || asset.palette?.role === "member") {
-      return false;
-    }
-    if (simplifiedView.value) {
-      if (!asset.includeInSimplified || asset.status === "archived") {
-        return false;
-      }
-    } else if (draftsView.value) {
-      if (asset.status !== "draft") {
-        return false;
-      }
-    } else if (asset.status === "draft") {
-      return false;
-    }
-    if (!draftsView.value && !simplifiedView.value && !insideFolder(asset.categoryId, folderId.value)) {
+    if (!listedHere(asset)) {
       return false;
     }
     if (assetType.value !== "all" && !matchesType(asset, assetType.value)) {
       return false;
     }
-    if (tag.value !== "all" && !asset.tags.includes(tag.value)) {
-      return false;
+    if (subcategory.value !== "all") {
+      const choice = subcategoryChoices.value.find((item) => item.id === subcategory.value);
+      if (!choice?.assetIds.includes(asset.id)) {
+        return false;
+      }
     }
     if (creatorFilter.value !== "all") {
       const member = members.value.find((item) => item.id === creatorFilter.value);
@@ -271,21 +255,7 @@ const visible = computed(() => {
   });
 });
 
-const placedCount = computed(() => assets.value.filter((asset) => {
-  if (asset.tags.includes("download") || asset.palette?.role === "member") {
-    return false;
-  }
-  if (simplifiedView.value) {
-    return Boolean(asset.includeInSimplified) && asset.status !== "archived";
-  }
-  if (draftsView.value) {
-    return asset.status === "draft";
-  }
-  if (asset.status === "draft") {
-    return false;
-  }
-  return insideFolder(asset.categoryId, folderId.value);
-}).length);
+const placedCount = computed(() => assets.value.filter((asset) => listedHere(asset)).length);
 
 const offerUpload = computed(() => !previewing.value && !simplifiedView.value);
 
@@ -317,8 +287,14 @@ function combinationSwatches(asset: Asset): string[] {
 }
 
 function fileKind(asset: Asset): string {
+  if (asset.palette?.role === "group") {
+    return "PALETTE";
+  }
   if (asset.combination) {
     return "COMBINATION";
+  }
+  if (asset.pack) {
+    return "PACK";
   }
   if (!asset.file && asset.link) {
     return "LINK";
@@ -419,6 +395,33 @@ function folderIsPublic(categoryId: string | null): boolean {
 function toggleLibraryPreview(): void {
   previewing.value = !previewing.value;
   openAsset.value = null;
+}
+
+function listedOnPage(asset: Asset): boolean {
+  return pageAssetIds.value.includes(asset.id);
+}
+
+function listedHere(asset: Asset): boolean {
+  if (asset.tags.includes("download")) {
+    return false;
+  }
+  if (simplifiedView.value) {
+    return Boolean(asset.includeInSimplified) && asset.status !== "archived";
+  }
+  if (draftsView.value) {
+    return asset.status === "draft";
+  }
+  if (asset.status === "draft") {
+    return false;
+  }
+  return inThisFolder(asset);
+}
+
+function inThisFolder(asset: Asset): boolean {
+  if (!folderId.value || draftsView.value || simplifiedView.value) {
+    return true;
+  }
+  return insideFolder(asset.categoryId, folderId.value) || listedOnPage(asset);
 }
 
 function insideFolder(categoryId: string | null, folder: string): boolean {
@@ -548,9 +551,47 @@ async function toggleFavorite(asset: Asset): Promise<void> {
   }
 }
 
+function embedHrefOf(asset: Asset): string {
+  if (asset.link) {
+    return asset.link;
+  }
+  const links = packedLinks(asset);
+  return links.length > 0 && packedFiles(asset).length === 0 ? links[0]?.href ?? "" : "";
+}
+
+function embedSnippetOf(asset: Asset): string {
+  const href = embedHrefOf(asset);
+  return href ? embedCode(href) : "";
+}
+
+function canTake(asset: Asset): boolean {
+  return Boolean(asset.file || asset.link || embedHrefOf(asset) || asset.palette?.role === "group" || packedFiles(asset).length);
+}
+
+function downloadPacked(asset: Asset, file: PackedFile): void {
+  beginDownload([{
+    extension: fileExtension(file.originalName),
+    href: packedFilePath("admin", asset.id, file),
+    name: file.originalName,
+  }]);
+}
+
 function downloadAsset(asset: Asset): void {
+  const href = embedHrefOf(asset);
+  if (href) {
+    void copyAssetEmbed(asset);
+    return;
+  }
   if (asset.palette?.role === "group") {
     downloadPaletteSheet(asset);
+    return;
+  }
+  if (packedFiles(asset).length) {
+    beginDownload([{
+      extension: "ZIP",
+      href: archivePath("admin", asset.id),
+      name: zipFileName(asset.name),
+    }]);
     return;
   }
   if (!asset.file) {
@@ -605,12 +646,12 @@ function formatSize(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1) + " MB";
 }
 
+function assetImageSrc(asset: { id: string; file: AssetFile }): string {
+  return inlineFileSrc("/api/admin/assets/" + asset.id + "/file", asset.file);
+}
+
 function isImage(file: AssetFile): boolean {
-  return file?.contentType === "image/jpeg"
-    || file?.contentType === "image/png"
-    || file?.contentType === "image/gif"
-    || file?.contentType === "image/webp"
-    || file?.contentType === "image/svg+xml";
+  return Boolean(file && isPreviewImage(file.contentType, file.originalName));
 }
 
 function closePreview(): void {
@@ -687,6 +728,15 @@ function closeUpload(): void {
     return;
   }
   uploadChoice.value = false;
+}
+
+function startPack(): void {
+  uploadChoice.value = false;
+  const query: Record<string, string> = { kind: "pack" };
+  if (folderId.value) {
+    query.folder = folderId.value;
+  }
+  void router.push({ name: "asset-new", query });
 }
 
 function onAssetCreated(saved: UploadedAsset): void {
@@ -774,7 +824,7 @@ function paletteMembers(asset: Asset): Asset[] {
 }
 
 function colorSpecs(asset: Asset): ColorValue[] {
-  const order = ["hex", "rgb", "cmyk", "pantone"];
+  const order = ["hex", "rgb", "cmyk", "pantone", "ral"];
   return asset.colors
     .filter((row) => row.label.trim() && row.value.trim())
     .slice()
@@ -805,6 +855,9 @@ function openReader(asset: Asset): void {
 }
 
 function displayName(asset: Asset): string {
+  if (asset.palette?.role === "member") {
+    return asset.name;
+  }
   return asset.file?.originalName ?? asset.name;
 }
 
@@ -865,6 +918,25 @@ async function writeClipboard(value: string): Promise<void> {
   }
 }
 
+async function copyAssetEmbed(asset: Asset): Promise<void> {
+  const snippet = embedSnippetOf(asset);
+  if (!snippet) {
+    return;
+  }
+  const key = "embed:" + asset.id;
+  try {
+    await writeClipboard(snippet);
+    copiedKey.value = key;
+    window.setTimeout(() => {
+      if (copiedKey.value === key) {
+        copiedKey.value = "";
+      }
+    }, 1500);
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : "Could not copy that code.";
+  }
+}
+
 async function copyColor(assetId: string, color: ColorValue): Promise<void> {
   const key = assetId + ":" + color.label + ":" + color.value;
   try {
@@ -896,9 +968,30 @@ function downloadFont(asset: Asset, font: FontStyle): void {
   }]);
 }
 
+async function duplicateAsset(asset: Asset): Promise<void> {
+  if (duplicatingAsset.value) {
+    return;
+  }
+  duplicatingAsset.value = true;
+  error.value = "";
+  try {
+    const created = await api<{ asset: Asset; members: Asset[] }>("/api/admin/assets/" + asset.id + "/duplicate", {
+      method: "POST",
+    });
+    const added = [created.asset, ...created.members];
+    const ids = new Set(added.map((item) => item.id));
+    assets.value = [...added, ...assets.value.filter((item) => !ids.has(item.id))];
+    openAsset.value = null;
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : "Could not duplicate the asset.";
+  } finally {
+    duplicatingAsset.value = false;
+  }
+}
+
 async function removeAsset(asset: Asset): Promise<void> {
   const label = asset.palette?.role === "group" ? displayName(asset) + " and its colors" : displayName(asset);
-  if (!window.confirm('Delete "' + label + '"? This cannot be undone.')) {
+  if (!window.confirm('Delete "' + label + '"? It leaves the library and stays in Deleted assets, where you can restore it.')) {
     return;
   }
   error.value = "";
@@ -1200,7 +1293,7 @@ onBeforeUnmount(() => {
                     v-if="isImage(asset.file)"
                     class="max-w-full object-contain"
                     :class="layout === 'list' ? 'max-h-10' : 'max-h-32'"
-                    :src="'/api/admin/assets/' + asset.id + '/file?inline=1'"
+                    :src="assetImageSrc(asset)"
                     :alt="displayName(asset)"
                   >
                   <span
@@ -1232,13 +1325,13 @@ onBeforeUnmount(() => {
                 </span>
               </button>
               <button
-                class="rounded-full bg-pea px-3 py-2 text-sm font-bold tracking-tight text-squid disabled:opacity-30"
+                class="btn-download"
                 :class="layout === 'list' ? 'shrink-0' : 'mt-3'"
                 type="button"
-                :disabled="!asset.file && !asset.link && asset.palette?.role !== 'group'"
+                :disabled="!canTake(asset)"
                 @click="downloadAsset(asset)"
               >
-                {{ asset.palette?.role === "group" ? "Download colors" : asset.link && !asset.file ? "Open link" : "Download" }}
+                {{ asset.palette?.role === "group" ? "Download colors" : embedHrefOf(asset) ? (copiedKey === "embed:" + asset.id ? "Copied" : "Copy code") : asset.link && !asset.file ? "Open link" : "Download" }}
               </button>
             </article>
           </li>
@@ -1253,6 +1346,8 @@ onBeforeUnmount(() => {
       @preview="previewing = $event"
       @editing="pageEditing = $event"
       @created="reloadAssets"
+      @page-assets="pageAssetIds = $event"
+      @page-sections="pageSections = $event"
     />
 
     <div
@@ -1268,7 +1363,10 @@ onBeforeUnmount(() => {
           type="search"
         >
       </label>
-      <label class="text-sm">
+      <label
+        v-if="types.length"
+        class="text-sm"
+      >
         <span class="sr-only">Asset type</span>
         <select
           v-model="assetType"
@@ -1305,20 +1403,20 @@ onBeforeUnmount(() => {
         </select>
       </label>
       <label class="text-sm">
-        <span class="sr-only">Tags</span>
+        <span class="sr-only">Subcategory</span>
         <select
-          v-model="tag"
+          v-model="subcategory"
           class="rounded-lg border border-zinc-200 bg-white px-3 py-2"
         >
           <option value="all">
-            Tags
+            Subcategory
           </option>
           <option
-            v-for="item in tags"
-            :key="item"
-            :value="item"
+            v-for="item in subcategoryChoices"
+            :key="item.id"
+            :value="item.id"
           >
-            {{ item }}
+            {{ item.label }}
           </option>
         </select>
       </label>
@@ -1443,11 +1541,16 @@ onBeforeUnmount(() => {
                 class="relative flex items-center justify-center overflow-hidden bg-zinc-100"
                 :class="layout === 'list' ? 'h-14 w-32 shrink-0 rounded-lg' : 'aspect-[4/3]'"
               >
+                <span
+                  v-if="asset.palette?.role === 'member'"
+                  class="h-full w-full"
+                  :style="{ backgroundColor: swatchHex(asset) }"
+                />
                 <img
-                  v-if="isImage(asset.file)"
+                  v-else-if="isImage(asset.file)"
                   class="h-full w-full"
                   :class="layout === 'list' ? 'object-contain' : 'object-cover'"
-                  :src="'/api/admin/assets/' + asset.id + '/file?inline=1'"
+                  :src="assetImageSrc(asset)"
                   :alt="displayName(asset)"
                 >
                 <span
@@ -1506,6 +1609,9 @@ onBeforeUnmount(() => {
                   <p class="truncate text-xs text-zinc-500">
                     <template v-if="asset.palette?.role === 'group'">
                       Palette · {{ paletteMembers(asset).length }} colors
+                    </template>
+                    <template v-else-if="asset.palette?.role === 'member'">
+                      Color
                     </template>
                     <template v-else>
                       {{ fileKind(asset) || "No file" }}<span v-if="asset.file"> | {{ formatSize(asset.file.sizeBytes) }}</span><span v-else-if="linkHost(asset)"> | {{ linkHost(asset) }}</span>
@@ -1607,27 +1713,12 @@ onBeforeUnmount(() => {
                     </svg>
                   </button>
                   <button
-                    class="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-30"
+                    class="btn-download"
                     type="button"
-                    :disabled="!asset.file && !asset.link && asset.palette?.role !== 'group'"
-                    :aria-label="asset.palette?.role === 'group' ? 'Download colors' : asset.link && !asset.file ? 'Open link' : 'Download'"
-                    :title="asset.palette?.role === 'group' ? 'Download colors' : asset.link && !asset.file ? 'Open link' : 'Download'"
+                    :disabled="!canTake(asset)"
                     @click="downloadAsset(asset)"
                   >
-                    <svg
-                      class="h-4 w-4"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.75"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M12 3v12" />
-                      <path d="m7 10 5 5 5-5" />
-                      <path d="M5 21h14" />
-                    </svg>
+                    {{ asset.palette?.role === "group" ? "Download colors" : embedHrefOf(asset) ? (copiedKey === "embed:" + asset.id ? "Copied" : "Copy code") : asset.link && !asset.file ? "Open link" : "Download" }}
                   </button>
                 </div>
               </div>
@@ -1685,27 +1776,31 @@ onBeforeUnmount(() => {
                 >
                   <span class="min-w-0 truncate text-xs text-zinc-700">{{ font.style }}</span>
                   <button
-                    class="rounded-md p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-30"
+                    class="btn-download"
                     type="button"
                     :disabled="!font.file"
-                    :aria-label="'Download ' + font.style"
-                    :title="font.file ? 'Download ' + fontExtension(font.file.originalName) : 'No font file yet'"
                     @click="downloadFont(asset, font)"
                   >
-                    <svg
-                      class="h-3.5 w-3.5"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.75"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M12 3v12" />
-                      <path d="m7 10 5 5 5-5" />
-                      <path d="M5 21h14" />
-                    </svg>
+                    {{ font.file ? "Download " + fontExtension(font.file.originalName) : "Download" }}
+                  </button>
+                </li>
+              </ul>
+              <ul
+                v-if="packedFiles(asset).some((file) => file.kind === 'download')"
+                class="mt-3 space-y-1 border-t border-zinc-100 px-1 pt-3"
+              >
+                <li
+                  v-for="file in packedFiles(asset).filter((item) => item.kind === 'download')"
+                  :key="file.id"
+                  class="flex items-center justify-between gap-2"
+                >
+                  <span class="min-w-0 truncate text-xs text-zinc-700">{{ file.label }}</span>
+                  <button
+                    class="btn-download"
+                    type="button"
+                    @click="downloadPacked(asset, file)"
+                  >
+                    {{ downloadExtensionLabel(file.originalName) }}
                   </button>
                 </li>
               </ul>
@@ -1735,7 +1830,7 @@ onBeforeUnmount(() => {
                 {{ displayName(openAsset) }}
               </h3>
               <p class="mt-1 text-sm text-zinc-500">
-                {{ fileKind(openAsset) || "No file" }}<span v-if="openAsset.file"> · {{ formatSize(openAsset.file.sizeBytes) }}</span>
+                {{ openAsset.palette?.role === "member" ? "Color" : fileKind(openAsset) || "No file" }}<span v-if="openAsset.file && openAsset.palette?.role !== 'member'"> · {{ formatSize(openAsset.file.sizeBytes) }}</span>
               </p>
               <AssetDate :value="openAsset.createdAt" />
               <SimplifiedToggle
@@ -1893,19 +1988,20 @@ onBeforeUnmount(() => {
             class="relative mx-5 overflow-hidden rounded-xl bg-zinc-100"
             :class="openAsset.file && isPdfFile(openAsset.file.contentType, openAsset.file.originalName)
               ? 'h-[65vh]'
-              : colorSpecs(openAsset).length
+              : colorSpecs(openAsset).length || packedFiles(openAsset).length
                 ? 'flex h-48 items-center justify-center'
                 : 'flex min-h-72 flex-1 items-center justify-center'"
           >
             <img
               v-if="isImage(openAsset.file)"
-              class="max-h-[60vh] max-w-full object-contain"
-              :src="'/api/admin/assets/' + openAsset.id + '/file?inline=1'"
+              class="max-w-full object-contain"
+              :class="packedFiles(openAsset).length ? 'max-h-44' : 'max-h-[60vh]'"
+              :src="assetImageSrc(openAsset)"
               :alt="displayName(openAsset)"
             >
             <PdfPreview
               v-else-if="openAsset.file && isPdfFile(openAsset.file.contentType, openAsset.file.originalName)"
-              :src="'/api/admin/assets/' + openAsset.id + '/file?inline=1'"
+              :src="assetImageSrc(openAsset)"
             />
             <span
               v-else-if="combinationSwatches(openAsset).length"
@@ -1918,6 +2014,11 @@ onBeforeUnmount(() => {
                 :style="{ backgroundColor: hex }"
               />
             </span>
+            <span
+              v-else-if="openAsset.palette?.role === 'member'"
+              class="block h-full w-full"
+              :style="{ backgroundColor: swatchHex(openAsset) }"
+            />
             <FileKindMark
               v-else
               :kind="fileKind(openAsset) || 'FILE'"
@@ -1943,21 +2044,77 @@ onBeforeUnmount(() => {
               </button>
             </li>
           </ul>
+          <ul
+            v-if="openAsset.palette?.role !== 'group' && packedFiles(openAsset).length"
+            class="mx-5 mt-4 max-h-40 space-y-1 overflow-auto border-t border-zinc-100 pt-3"
+          >
+            <li
+              v-for="part in packedFiles(openAsset)"
+              :key="part.kind + part.id"
+              class="flex items-center justify-between gap-2 text-sm"
+            >
+              <span class="min-w-0 truncate">{{ part.label }}</span>
+              <button
+                class="btn-download"
+                type="button"
+                @click="downloadPacked(openAsset, part)"
+              >
+                {{ downloadExtensionLabel(part.originalName) }}
+              </button>
+            </li>
+          </ul>
+          <p
+            v-if="error"
+            class="px-5 pt-3 text-sm text-red-700"
+            role="alert"
+          >
+            {{ error }}
+          </p>
+          <div
+            v-if="embedSnippetOf(openAsset)"
+            class="px-5 pt-4"
+          >
+            <p class="break-all rounded-lg bg-zinc-100 px-3 py-2 font-mono text-xs">
+              {{ embedSnippetOf(openAsset) }}
+            </p>
+          </div>
           <div class="flex flex-wrap gap-2 px-5 py-4">
+            <button
+              class="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium disabled:opacity-60"
+              type="button"
+              :disabled="duplicatingAsset"
+              @click="duplicateAsset(openAsset)"
+            >
+              {{ duplicatingAsset ? "Duplicating…" : "Duplicate" }}
+            </button>
+            <button
+              class="rounded-lg border border-red-200 px-4 py-2 text-sm font-medium text-red-700"
+              type="button"
+              @click="removeAsset(openAsset)"
+            >
+              Delete
+            </button>
             <router-link
               v-if="openAsset.palette?.role === 'group'"
               class="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium"
               :to="{ path: '/admin/palettes/' + openAsset.id, query: route.query }"
             >
-              Complete color data
+              Edit
+            </router-link>
+            <router-link
+              v-else
+              class="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium"
+              :to="'/admin/assets/' + openAsset.id"
+            >
+              Edit
             </router-link>
             <button
-              class="rounded-full bg-pea px-4 py-2 text-sm font-bold tracking-tight text-squid disabled:opacity-30"
+              class="btn-download"
               type="button"
-              :disabled="!openAsset.file && !openAsset.link && openAsset.palette?.role !== 'group'"
+              :disabled="!openAsset || !canTake(openAsset)"
               @click="openAsset && downloadAsset(openAsset)"
             >
-              {{ openAsset.palette?.role === "group" ? "Download colors" : openAsset.link && !openAsset.file ? "Open link" : "Download" }}
+              {{ openAsset.palette?.role === "group" ? "Download colors" : embedSnippetOf(openAsset) ? (copiedKey === "embed:" + openAsset.id ? "Copied" : "Copy code") : openAsset.link && !openAsset.file ? "Open link" : "Download" }}
             </button>
           </div>
         </div>
@@ -1974,6 +2131,7 @@ onBeforeUnmount(() => {
       @created="onAssetCreated"
       @uploaded="openUploaded"
       @palette="choosePalette"
+      @pack="startPack"
     />
 
     <Teleport to="body">

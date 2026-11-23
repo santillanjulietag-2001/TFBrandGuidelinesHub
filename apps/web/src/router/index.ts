@@ -2,11 +2,13 @@ import { createRouter, createWebHistory } from "vue-router";
 import { useSessionStore } from "../stores/session";
 import AdminLayout from "../views/admin/AdminLayout.vue";
 import AssistantView from "../views/admin/AssistantView.vue";
+import FillerView from "../views/admin/FillerView.vue";
 import AssetFormView from "../views/admin/AssetFormView.vue";
 import AssetsView from "../views/admin/AssetsView.vue";
 import PaletteView from "../views/admin/PaletteView.vue";
 import CategoriesView from "../views/admin/CategoriesView.vue";
 import DashboardView from "../views/admin/DashboardView.vue";
+import DeletedAssetsView from "../views/admin/DeletedAssetsView.vue";
 import HomeSettingsView from "../views/admin/HomeSettingsView.vue";
 import LoginView from "../views/admin/LoginView.vue";
 import ProfileView from "../views/admin/ProfileView.vue";
@@ -46,7 +48,9 @@ export const router = createRouter({
         { path: "simplified", name: "simplified", component: AssetsView },
         { path: "favorites", redirect: { name: "simplified" } },
         { path: "drafts", name: "drafts", component: AssetsView },
+        { path: "deleted", name: "deleted-assets", component: DeletedAssetsView },
         { path: "assistant", name: "assistant", component: AssistantView },
+        { path: "filler", name: "filler", component: FillerView },
         { path: "dashboard", name: "dashboard", component: DashboardView },
         { path: "home", name: "home-settings", component: HomeSettingsView },
         { path: "profile", name: "profile", component: ProfileView },

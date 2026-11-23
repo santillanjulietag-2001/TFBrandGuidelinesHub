@@ -14,6 +14,8 @@ type Category = {
   name: string;
   description: string;
   sortOrder: number;
+  cover?: "" | "image" | "svg" | "palette";
+  coverAssetId?: string;
 };
 
 type AssetFile = { originalName: string; contentType: string; sizeBytes: number } | null;
@@ -29,6 +31,8 @@ export type PublicAsset = {
   tags: string[];
   colors: { label: string; value: string }[];
   fonts: { id: string; style: string; file: AssetFile }[];
+  downloads?: { id: string; name: string; href?: string | null; file: AssetFile }[];
+  pack?: boolean;
   file: AssetFile;
   palette: { role: "group"; memberIds: string[] } | { role: "member"; groupId: string } | null;
   link?: string | null;

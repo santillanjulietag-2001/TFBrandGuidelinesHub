@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { storeToRefs } from "pinia";
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { api } from "../../api";
 import AssetDate from "../../components/AssetDate.vue";
@@ -11,7 +11,10 @@ import SimplifiedToggle from "../../components/SimplifiedToggle.vue";
 import FileKindMark from "../../components/FileKindMark.vue";
 import FileLayoutToggle from "../../components/FileLayoutToggle.vue";
 import NewAssetTile from "../../components/NewAssetTile.vue";
-import { openDownload } from "../../download";
+import { beginDownload, openDownload } from "../../download";
+import { archivePath, packedFiles, zipFileName } from "../../pack";
+import { presentAssetTypes } from "../../file-kind-tone";
+import { inlineFileSrc, isPreviewImage } from "../../file-url";
 import { useFileLayout } from "../../file-layout";
 import { type WorkspaceMember } from "../../members";
 import { useCategoriesStore } from "../../stores/categories";
@@ -32,9 +35,11 @@ type Asset = {
   file: AssetFile;
   colors?: ColorValue[];
   tags?: string[];
-  fonts?: { file: AssetFile }[];
+  fonts?: { id: string; style: string; file: AssetFile }[];
+  downloads?: { id: string; name: string; file: AssetFile }[];
+  pack?: boolean;
   link?: string | null;
-  combination?: { id: string } | null;
+  combination?: { id: string; colorIds?: string[] } | null;
   palette?: { role: "group"; memberIds: string[] } | { role: "member"; groupId: string } | null;
 };
 
@@ -49,7 +54,19 @@ const layout = useFileLayout();
 const uploadOpen = ref(false);
 const uploadingFiles = ref(false);
 const dialogBusy = ref(false);
-const visibleAssets = computed(() => assets.value.filter((asset) => asset.palette?.role !== "member"));
+const assetType = ref("all");
+const listedAssets = computed(() => assets.value);
+const types = computed(() => presentAssetTypes(listedAssets.value.map((asset) => {
+  const kind = fileKind(asset);
+  return kind === "NO FILE" ? "" : kind;
+})));
+const visibleAssets = computed(() => listedAssets.value.filter((asset) => assetType.value === "all" || fileKind(asset) === assetType.value));
+
+watch(types, (kinds) => {
+  if (assetType.value !== "all" && !kinds.includes(assetType.value)) {
+    assetType.value = "all";
+  }
+});
 
 const statusLabel: Record<string, string> = {
   draft: "Draft",
@@ -64,8 +81,26 @@ function categoryName(id: string | null): string {
   return categories.value.find((category) => category.id === id)?.name ?? "No category";
 }
 
+function swatchHex(asset: Asset): string {
+  const hex = asset.colors?.find((color) => color.label.toLowerCase() === "hex")?.value.trim() ?? "";
+  return /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : "";
+}
+
+function combinationSwatches(asset: Asset): string[] {
+  const swatches: string[] = [];
+  for (const ref of asset.combination?.colorIds ?? []) {
+    const match = assets.value.find((item) => item.id === ref)
+      ?? assets.value.find((item) => item.name.trim().toLowerCase() === ref.trim().toLowerCase());
+    const hex = match ? swatchHex(match) : "";
+    if (hex) {
+      swatches.push(hex);
+    }
+  }
+  return swatches;
+}
+
 function isImage(file: AssetFile): boolean {
-  return file?.contentType === "image/jpeg" || file?.contentType === "image/png" || file?.contentType === "image/gif" || file?.contentType === "image/webp";
+  return Boolean(file && isPreviewImage(file.contentType, file.originalName));
 }
 
 function editTo(asset: Asset): string {
@@ -77,7 +112,7 @@ function editLabel(asset: Asset): string {
 }
 
 function canDownload(asset: Asset): boolean {
-  return Boolean(asset.file || asset.link || asset.palette?.role === "group");
+  return Boolean(asset.file || asset.link || asset.palette?.role === "group" || packedFiles(asset).length);
 }
 
 function downloadLabel(asset: Asset): string {
@@ -88,8 +123,14 @@ function downloadLabel(asset: Asset): string {
 }
 
 function fileKind(asset: Asset): string {
+  if (asset.palette?.role === "group") {
+    return "PALETTE";
+  }
   if (asset.combination) {
     return "COMBINATION";
+  }
+  if (asset.pack) {
+    return "PACK";
   }
   if (!asset.file && asset.link) {
     return "LINK";
@@ -191,6 +232,14 @@ function downloadAsset(asset: Asset): void {
     downloadPalette(asset);
     return;
   }
+  if (packedFiles(asset).length) {
+    beginDownload([{
+      extension: "ZIP",
+      href: archivePath("admin", asset.id),
+      name: zipFileName(asset.name),
+    }]);
+    return;
+  }
   if (!asset.file) {
     if (asset.link) {
       window.open(asset.link, "_blank", "noopener,noreferrer");
@@ -205,7 +254,7 @@ function downloadAsset(asset: Asset): void {
 
 async function removeAsset(asset: Asset): Promise<void> {
   const label = asset.palette?.role === "group" ? asset.name + " and its colors" : asset.name;
-  if (!window.confirm('Delete "' + label + '"? This cannot be undone.')) {
+  if (!window.confirm('Delete "' + label + '"? It leaves the library and stays in Deleted assets, where you can restore it.')) {
     return;
   }
   error.value = "";
@@ -224,6 +273,11 @@ function closeUpload(): void {
     return;
   }
   uploadOpen.value = false;
+}
+
+function startPack(): void {
+  uploadOpen.value = false;
+  void router.push({ name: "asset-new", query: { kind: "pack" } });
 }
 
 function onAssetCreated(saved: UploadedAsset): void {
@@ -308,11 +362,34 @@ onMounted(async () => {
       {{ error }}
     </p>
 
-    <div class="mt-10 flex items-center justify-between gap-3">
+    <div class="mt-10 flex flex-wrap items-center justify-between gap-3">
       <h2 class="text-xl font-medium">
         Assets
       </h2>
-      <FileLayoutToggle />
+      <div class="flex items-center gap-2">
+        <label
+          v-if="types.length"
+          class="text-sm"
+        >
+          <span class="sr-only">Asset type</span>
+          <select
+            v-model="assetType"
+            class="rounded-lg border border-stone-300 bg-white px-3 py-2"
+          >
+            <option value="all">
+              Asset Type
+            </option>
+            <option
+              v-for="kind in types"
+              :key="kind"
+              :value="kind"
+            >
+              {{ kind }}
+            </option>
+          </select>
+        </label>
+        <FileLayoutToggle />
+      </div>
     </div>
     <ul
       class="mt-4"
@@ -345,12 +422,28 @@ onMounted(async () => {
             :to="editTo(asset)"
             :aria-label="'Open ' + asset.name"
           >
+            <span
+              v-if="asset.palette?.role === 'member' && swatchHex(asset)"
+              class="h-full w-full"
+              :style="{ backgroundColor: swatchHex(asset) }"
+            />
             <img
-              v-if="isImage(asset.file)"
+              v-else-if="isImage(asset.file)"
               class="h-full w-full object-contain"
-              :src="'/api/admin/assets/' + asset.id + '/file?inline=1'"
+              :src="inlineFileSrc('/api/admin/assets/' + asset.id + '/file', asset.file)"
               :alt="asset.name"
             >
+            <span
+              v-else-if="combinationSwatches(asset).length"
+              class="flex h-full w-full"
+            >
+              <span
+                v-for="(hex, index) in combinationSwatches(asset)"
+                :key="hex + index"
+                class="h-full min-w-0 flex-1"
+                :style="{ backgroundColor: hex }"
+              />
+            </span>
             <FileKindMark
               v-else
               :kind="fileKind(asset)"
@@ -434,27 +527,12 @@ onMounted(async () => {
                 </svg>
               </button>
               <button
-                class="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-30"
+                class="btn-download"
                 type="button"
                 :disabled="!canDownload(asset)"
-                :aria-label="downloadLabel(asset)"
-                :title="downloadLabel(asset)"
                 @click="downloadAsset(asset)"
               >
-                <svg
-                  class="h-4 w-4"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.75"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M12 3v12" />
-                  <path d="m7 10 5 5 5-5" />
-                  <path d="M5 21h14" />
-                </svg>
+                {{ downloadLabel(asset) }}
               </button>
             </div>
           </div>
@@ -469,6 +547,7 @@ onMounted(async () => {
       @busy="dialogBusy = $event"
       @created="onAssetCreated"
       @uploaded="openUploaded"
+      @pack="startPack"
     />
   </section>
 </template>

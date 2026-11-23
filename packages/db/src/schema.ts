@@ -60,6 +60,7 @@ export const categories = sqliteTable("categories", {
   icon: text("icon").notNull(),
   sortOrder: integer("sort_order").notNull(),
   visibility: text("visibility").notNull(),
+  cover: text("cover").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
@@ -84,6 +85,7 @@ export const assets = sqliteTable("assets", {
   creator: text("creator").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
   details: text("details").notNull(),
 });
 

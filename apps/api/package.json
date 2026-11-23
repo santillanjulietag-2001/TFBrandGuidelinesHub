@@ -7,7 +7,7 @@
     "dev": "tsx watch src/server.ts",
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/app.test.ts src/admin.test.ts src/library.test.ts src/assistant.test.ts src/home.test.ts src/auth/passwords.test.ts src/storage/local-file-storage.test.ts src/palettes/read-palette.test.ts src/brand-manual/parse-manual.test.ts src/brand-manual/apply-manual.test.ts"
+    "test": "tsx --test src/app.test.ts src/admin.test.ts src/library.test.ts src/archive.test.ts src/assistant.test.ts src/home.test.ts src/auth/passwords.test.ts src/storage/local-file-storage.test.ts src/palettes/read-palette.test.ts src/brand-manual/parse-manual.test.ts src/brand-manual/apply-manual.test.ts src/filler/plan.test.ts src/filler/route.test.ts src/pages/move-sections.test.ts src/pages/section-nest.test.ts src/file-response.test.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.1.0",

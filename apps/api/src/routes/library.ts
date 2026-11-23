@@ -1,8 +1,12 @@
 import {
   getAssetFileRecord,
+  getDownloadFile,
   getFontFile,
+  categoryCoverKind,
+  parseCategoryCover,
   getGuidelinePage,
   getSampleBrand,
+  resolveCategoryCover,
   listAssets,
   readAppMeta,
   listCategories,
@@ -11,6 +15,8 @@ import {
 } from "@tfhub/db";
 import { guidelinePageSchema } from "@tfhub/shared";
 import type { FastifyInstance, FastifyReply } from "fastify";
+import { sendAssetArchive } from "../asset-archive.ts";
+import { canPreviewFile, contentDisposition, servedContentType } from "../file-response.ts";
 import { searchIndex } from "../search-index.ts";
 import type { FileStorage } from "../storage/file-storage.ts";
 
@@ -26,6 +32,7 @@ type CategoryRow = {
   description: string;
   sortOrder: number;
   visibility: string;
+  cover?: string;
 };
 
 type PublicAsset = {
@@ -40,6 +47,8 @@ type PublicAsset = {
   tags: string[];
   colors: { label: string; value: string }[];
   fonts: { id: string; style: string; file: { originalName: string; contentType: string; sizeBytes: number } | null }[];
+  downloads: { id: string; name: string; href: string | null; file: { originalName: string; contentType: string; sizeBytes: number } | null }[];
+  pack: boolean;
   file: { originalName: string; contentType: string; sizeBytes: number } | null;
   palette: { role: "group"; memberIds: string[] } | { role: "member"; groupId: string } | null;
   link: string | null;
@@ -66,7 +75,8 @@ export function registerLibraryRoutes(app: FastifyInstance, options: LibraryOpti
     };
   });
 
-  app.get("/api/library", async () => {
+  app.get("/api/library", async (_request, reply) => {
+    reply.header("cache-control", "no-store");
     const catalog = await loadCatalog(options.db);
     return {
       categories: catalog.categories.map(publicCategory),
@@ -75,7 +85,29 @@ export function registerLibraryRoutes(app: FastifyInstance, options: LibraryOpti
     };
   });
 
+  app.get("/api/library/categories/:id/cover", async (request, reply) => {
+    const catalog = await loadCatalog(options.db);
+    const categoryId = (request.params as { id: string }).id;
+    if (!catalog.visible.has(categoryId)) {
+      return reply.code(404).send({ message: "Folder not found." });
+    }
+    const file = await resolveCategoryCover(options.db, categoryId);
+    if (!file) {
+      return reply.code(404).send({ message: "This folder uses an automatic cover." });
+    }
+    const bytes = await options.storage.read(file.storageKey).catch(() => null);
+    if (!bytes) {
+      return reply.code(404).send({ message: "This cover image is missing." });
+    }
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("content-type", file.contentType);
+    reply.header("content-disposition", "inline");
+    reply.header("cache-control", "private, max-age=60");
+    return reply.send(Buffer.from(bytes));
+  });
+
   app.get("/api/library/categories/:id/page", async (request, reply) => {
+    reply.header("cache-control", "no-store");
     const catalog = await loadCatalog(options.db);
     const categoryId = (request.params as { id: string }).id;
     if (!catalog.visible.has(categoryId)) {
@@ -169,6 +201,29 @@ export function registerLibraryRoutes(app: FastifyInstance, options: LibraryOpti
     const bytes = await options.storage.read(file.storageKey);
     return sendFile(reply, bytes, file.originalName, file.contentType, request.query);
   });
+
+  app.get("/api/library/assets/:id/downloads/:downloadId/file", async (request, reply) => {
+    const catalog = await loadCatalog(options.db);
+    const params = request.params as { id: string; downloadId: string };
+    if (!catalog.publicIds.has(params.id)) {
+      return reply.code(404).send({ message: "File not found." });
+    }
+    const file = await getDownloadFile(options.db, params.id, params.downloadId);
+    if (!file) {
+      return reply.code(404).send({ message: "File not found." });
+    }
+    const bytes = await options.storage.read(file.storageKey);
+    return sendFile(reply, bytes, file.originalName, file.contentType, request.query);
+  });
+
+  app.get("/api/library/assets/:id/archive", async (request, reply) => {
+    const catalog = await loadCatalog(options.db);
+    const assetId = (request.params as { id: string }).id;
+    if (!catalog.publicIds.has(assetId)) {
+      return reply.code(404).send({ message: "File not found." });
+    }
+    return sendAssetArchive(reply, options.db, options.storage, assetId);
+  });
 }
 
 async function loadCatalog(db: AppDatabase): Promise<{
@@ -235,12 +290,15 @@ function sharedCategories(categories: CategoryRow[], used: Set<string>) {
 }
 
 function publicCategory(category: CategoryRow) {
+  const parsed = parseCategoryCover(category.cover);
   return {
     id: category.id,
     parentId: category.parentId,
     name: category.name,
     description: category.description,
     sortOrder: category.sortOrder,
+    cover: categoryCoverKind(category.cover),
+    coverAssetId: parsed?.contentType === "palette" ? parsed.assetId ?? "" : "",
   };
 }
 
@@ -256,6 +314,8 @@ function publicAsset(asset: {
   tags: string[];
   colors: { label: string; value: string }[];
   fonts: PublicAsset["fonts"];
+  downloads: PublicAsset["downloads"];
+  pack: boolean;
   file: PublicAsset["file"];
   palette: PublicAsset["palette"];
   link: string | null;
@@ -273,6 +333,8 @@ function publicAsset(asset: {
     tags: asset.tags,
     colors: asset.colors,
     fonts: asset.fonts,
+    downloads: asset.downloads,
+    pack: asset.pack,
     file: asset.file,
     palette: asset.palette,
     link: asset.link,
@@ -311,31 +373,10 @@ function sendFile(
   contentType: string,
   query: unknown,
 ): FastifyReply {
-  const filename = safeFileName(originalName).replaceAll('"', "");
-  const inline = (query as { inline?: string }).inline === "1" && canInline(contentType, filename);
+  const inline = (query as { inline?: string }).inline === "1" && canPreviewFile(contentType, originalName);
   reply.header("x-content-type-options", "nosniff");
-  reply.header("content-type", inlineType(contentType, filename));
-  reply.header("content-disposition", inline ? 'inline; filename="' + filename + '"' : 'attachment; filename="' + filename + '"');
+  reply.header("cache-control", "no-store");
+  reply.header("content-type", servedContentType(contentType, originalName));
+  reply.header("content-disposition", contentDisposition(inline ? "inline" : "attachment", originalName));
   return reply.send(Buffer.from(bytes));
-}
-
-function canPreview(contentType: string): boolean {
-  return contentType === "image/jpeg" || contentType === "image/png" || contentType === "image/gif" || contentType === "image/webp";
-}
-
-function canInline(contentType: string, filename: string): boolean {
-  return canPreview(contentType) || contentType === "image/svg+xml" || contentType === "application/pdf" || filename.toLowerCase().endsWith(".pdf");
-}
-
-function inlineType(contentType: string, filename: string): string {
-  if (contentType === "application/pdf" || filename.toLowerCase().endsWith(".pdf")) {
-    return "application/pdf";
-  }
-  return contentType || "application/octet-stream";
-}
-
-function safeFileName(filename: string): string {
-  const base = filename.split(/[/\\]/).pop() ?? "file";
-  const cleaned = base.replace(/[^\w.\- ()[\]]+/g, "").trim();
-  return cleaned || "file";
 }

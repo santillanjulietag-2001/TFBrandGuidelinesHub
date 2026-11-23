@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { normalizeAssetLink } from "@tfhub/shared";
+import { embedCode, embedLinkName, embedStylesheetHref } from "@tfhub/shared";
 import { storeToRefs } from "pinia";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -11,6 +11,7 @@ import PdfPreview from "../../components/PdfPreview.vue";
 import PeoplePicker from "../../components/PeoplePicker.vue";
 import RichTextEditor from "../../components/RichTextEditor.vue";
 import { isPdfFile, openDownload } from "../../download";
+import { isPreviewImage } from "../../file-url";
 import { type WorkspaceMember } from "../../members";
 import { useCategoriesStore, type LibraryCategory } from "../../stores/categories";
 import { useSessionStore } from "../../stores/session";
@@ -19,6 +20,7 @@ type SubBrand = { id: string; name: string };
 type ColorRow = { label: string; value: string };
 type FontFile = { originalName: string; contentType: string; sizeBytes: number };
 type FontRow = { id: string; style: string; file: FontFile | null; pending: File | null };
+type DownloadRow = { id: string; name: string; href: string; file: FontFile | null; pending: File | null };
 type Asset = {
   id: string;
   name: string;
@@ -34,12 +36,15 @@ type Asset = {
   tags: string[];
   colors: ColorRow[];
   fonts: { id: string; style: string; file: FontFile | null }[];
+  downloads?: { id: string; name: string; href?: string | null; file: FontFile | null }[];
+  pack?: boolean;
   file: FontFile | null;
   palette?: { role: "group"; memberIds: string[] } | { role: "member"; groupId: string } | null;
   link?: string | null;
+  filter?: string;
 };
 
-const COLOR_LABELS = ["HEX", "RGB", "CMYK", "Pantone"];
+const COLOR_LABELS = ["HEX", "RGB", "CMYK", "Pantone", "RAL"];
 const FONT_STYLES = ["Thin", "Extra Light", "Light", "Regular", "Italic", "Medium", "Semibold", "Semibold Italic", "Bold", "Bold Italic", "Extra Bold", "Black"];
 
 const route = useRoute();
@@ -58,6 +63,7 @@ const creator = ref("");
 const members = ref<WorkspaceMember[]>([]);
 const createdAt = ref("");
 const description = ref("");
+const tabName = ref("");
 const usageInstructions = ref("");
 const categoryId = ref("");
 const subBrandId = ref("");
@@ -72,6 +78,15 @@ const customStyle = ref("");
 const savedFontIds = ref(new Set<string>());
 const fontInput = ref<HTMLInputElement | null>(null);
 const fontTargetId = ref("");
+const pack = ref(false);
+const downloads = ref<DownloadRow[]>([]);
+const savedDownloadIds = ref(new Set<string>());
+const downloadInput = ref<HTMLInputElement | null>(null);
+const downloadTargetId = ref("");
+const droppingDownloads = ref(false);
+const downloadLinkDraft = ref("");
+const downloadLinkError = ref("");
+const copiedEmbedId = ref("");
 const subBrandName = ref("");
 const addingSubBrand = ref(false);
 type LibraryAsset = {
@@ -92,8 +107,10 @@ const uploading = ref(false);
 const droppingFile = ref(false);
 const pickerOpen = ref(false);
 const link = ref("");
-const linkDraft = ref("https://");
+const linkDraft = ref("");
 const linkError = ref("");
+const assetLinkDraft = ref("");
+const assetLinkError = ref("");
 const libraryAssets = ref<LibraryAsset[]>([]);
 const libraryQuery = ref("");
 const libraryLoading = ref(false);
@@ -117,7 +134,7 @@ const status = computed({
 const pickerAssets = computed(() => {
   const query = libraryQuery.value.trim().toLowerCase();
   return libraryAssets.value.filter((asset) => {
-    if (!asset.file || asset.id === assetId || asset.palette?.role === "member") {
+    if (!asset.file || asset.id === assetId) {
       return false;
     }
     if (!query) {
@@ -155,7 +172,9 @@ function dismissUploaded(): void {
     if (key === "uploaded" || value == null) {
       continue;
     }
-    if (typeof value === "string" || Array.isArray(value)) {
+    if (typeof value === "string") {
+      next[key] = value;
+    } else if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
       next[key] = value;
     }
   }
@@ -199,6 +218,7 @@ function categoryKind(id: string): "color" | "type" | "" {
 const specKind = computed(() => categoryKind(categoryId.value));
 const showColors = computed(() => specKind.value === "color" || colors.value.some((row) => row.value.trim()));
 const showFonts = computed(() => specKind.value === "type" || fonts.value.length > 0);
+const motherShape = computed(() => pack.value || downloads.value.length > 0 || fonts.value.some((font) => font.file || font.pending));
 
 function colorPlaceholder(label: string): string {
   const name = label.trim().toLowerCase();
@@ -214,7 +234,100 @@ function colorPlaceholder(label: string): string {
   if (name === "pantone") {
     return "3292 C";
   }
+  if (name === "ral") {
+    return "RAL 6026";
+  }
   return "";
+}
+
+type ScreenColor = { hex: string; source: "HEX" | "RGB" | "CMYK" };
+
+function labeledColor(label: string): string {
+  return colors.value.find((row) => row.label.trim().toLowerCase() === label)?.value ?? "";
+}
+
+function hexFromChannels(red: number, green: number, blue: number): string {
+  return "#" + [red, green, blue]
+    .map((part) => Math.max(0, Math.min(255, Math.round(part))).toString(16).padStart(2, "0"))
+    .join("")
+    .toUpperCase();
+}
+
+function screenFromHex(raw: string): string | null {
+  const match = raw.trim().match(/^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/);
+  if (!match) {
+    return null;
+  }
+  const body = match[1].length === 3 ? match[1].split("").map((char) => char + char).join("") : match[1];
+  return "#" + body.toUpperCase();
+}
+
+function colorNumbers(raw: string): number[] {
+  return [...raw.matchAll(/-?\d+(?:\.\d+)?/g)].map((match) => Number(match[0]));
+}
+
+function screenFromRgb(raw: string): string | null {
+  const parts = colorNumbers(raw);
+  if (parts.length < 3) {
+    return null;
+  }
+  const [red, green, blue] = parts;
+  if ([red, green, blue].some((part) => part < 0 || part > 255)) {
+    return null;
+  }
+  return hexFromChannels(red, green, blue);
+}
+
+function screenFromCmyk(raw: string): string | null {
+  const parts = colorNumbers(raw);
+  if (parts.length < 4) {
+    return null;
+  }
+  const [cyan, magenta, yellow, black] = parts;
+  if ([cyan, magenta, yellow, black].some((part) => part < 0 || part > 100)) {
+    return null;
+  }
+  const key = 1 - black / 100;
+  return hexFromChannels(
+    255 * (1 - cyan / 100) * key,
+    255 * (1 - magenta / 100) * key,
+    255 * (1 - yellow / 100) * key,
+  );
+}
+
+const colorPreview = computed((): ScreenColor | null => {
+  const hex = screenFromHex(labeledColor("hex"));
+  if (hex) {
+    return { hex, source: "HEX" };
+  }
+  const rgb = screenFromRgb(labeledColor("rgb"));
+  if (rgb) {
+    return { hex: rgb, source: "RGB" };
+  }
+  const cmyk = screenFromCmyk(labeledColor("cmyk"));
+  if (cmyk) {
+    return { hex: cmyk, source: "CMYK" };
+  }
+  return null;
+});
+
+function previewInk(hex: string): string {
+  const red = Number.parseInt(hex.slice(1, 3), 16);
+  const green = Number.parseInt(hex.slice(3, 5), 16);
+  const blue = Number.parseInt(hex.slice(5, 7), 16);
+  const luminance = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255;
+  return luminance > 0.62 ? "#1c1917" : "#fafaf9";
+}
+
+function onPickColor(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const hex = input.value.toUpperCase();
+  const row = colors.value.find((item) => item.label.trim().toLowerCase() === "hex");
+  if (row) {
+    row.value = hex;
+    return;
+  }
+  colors.value.unshift({ label: "HEX", value: hex });
 }
 
 function ensureColorRows(): void {
@@ -303,6 +416,156 @@ async function uploadPendingFonts(id: string): Promise<void> {
   }
 }
 
+function downloadRow(item: { id: string; name: string; href?: string | null; file: FontFile | null }, pending: File | null): DownloadRow {
+  return { id: item.id, name: item.name, href: item.href ?? "", file: item.file, pending };
+}
+
+function applySavedDownloads(saved: Asset, pending: Map<string, File>): void {
+  downloads.value = (saved.downloads ?? []).map((item) => downloadRow(item, pending.get(item.id) ?? null));
+  savedDownloadIds.value = new Set((saved.downloads ?? []).map((item) => item.id));
+  pack.value = Boolean(saved.pack);
+}
+
+function downloadLabelFromFile(fileName: string): string {
+  const base = fileName.split(/[/\\]/).pop() ?? fileName;
+  const dot = base.lastIndexOf(".");
+  const stem = (dot > 0 ? base.slice(0, dot) : base).trim();
+  return (stem || "File").slice(0, 80);
+}
+
+function chooseSingle(): void {
+  if (downloads.value.length > 0) {
+    error.value = "Remove the downloadable files before making this a single file.";
+    return;
+  }
+  error.value = "";
+  pack.value = false;
+}
+
+function queueDownloads(files: File[]): void {
+  const accepted = files.filter((file) => file.size > 0);
+  if (accepted.length === 0) {
+    error.value = files.length ? "The file is empty." : "";
+    return;
+  }
+  error.value = "";
+  pack.value = true;
+  downloads.value = [
+    ...downloads.value,
+    ...accepted.map((file) => ({
+      id: crypto.randomUUID(),
+      name: downloadLabelFromFile(file.name),
+      href: "",
+      file: null,
+      pending: file,
+    })),
+  ];
+}
+
+function pickNewDownloads(): void {
+  downloadTargetId.value = "";
+  downloadInput.value?.click();
+}
+
+function pickDownloadFile(id: string): void {
+  downloadTargetId.value = id;
+  downloadInput.value?.click();
+}
+
+function removeDownload(id: string): void {
+  downloads.value = downloads.value.filter((item) => item.id !== id);
+}
+
+async function assignDownloadFile(downloadId: string, file: File): Promise<void> {
+  const row = downloads.value.find((item) => item.id === downloadId);
+  if (!row || file.size === 0) {
+    error.value = file.size === 0 ? "The file is empty." : "";
+    return;
+  }
+  error.value = "";
+  row.href = "";
+  if (assetId && savedDownloadIds.value.has(downloadId)) {
+    uploading.value = true;
+    try {
+      const saved = await uploadFile<Asset>("/api/admin/assets/" + assetId + "/downloads/" + downloadId + "/file", file);
+      const pending = new Map(downloads.value.flatMap((item) => (item.pending && item.id !== downloadId ? [[item.id, item.pending] as const] : [])));
+      applySavedDownloads(saved, pending);
+    } catch (caught) {
+      error.value = caught instanceof Error ? caught.message : "The file could not be uploaded.";
+    } finally {
+      uploading.value = false;
+    }
+    return;
+  }
+  row.pending = file;
+  if (!row.name.trim()) {
+    row.name = downloadLabelFromFile(file.name);
+  }
+}
+
+async function onDownloadInput(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const files = Array.from(input.files ?? []);
+  const target = downloadTargetId.value;
+  input.value = "";
+  if (target) {
+    const file = files[0];
+    if (file) {
+      await assignDownloadFile(target, file);
+    }
+    return;
+  }
+  queueDownloads(files);
+}
+
+function addDownloadLink(): void {
+  const href = embedStylesheetHref(downloadLinkDraft.value);
+  if (!href) {
+    downloadLinkError.value = "Paste an https link or the embed code.";
+    return;
+  }
+  downloadLinkError.value = "";
+  pack.value = true;
+  downloads.value = [
+    ...downloads.value,
+    { id: crypto.randomUUID(), name: embedLinkName(href), href, file: null, pending: null },
+  ];
+  downloadLinkDraft.value = "";
+}
+
+async function copyEmbed(id: string, href: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(embedCode(href));
+    copiedEmbedId.value = id;
+  } catch {
+    downloadLinkError.value = "The embed code could not be copied.";
+  }
+}
+
+function onDownloadDragEnter(event: DragEvent): void {
+  if (event.dataTransfer?.types.includes("Files")) {
+    droppingDownloads.value = true;
+  }
+}
+
+function onDownloadDrop(event: DragEvent): void {
+  droppingDownloads.value = false;
+  queueDownloads(Array.from(event.dataTransfer?.files ?? []));
+}
+
+async function uploadPendingDownloads(id: string): Promise<void> {
+  const queued = downloads.value.filter((item) => item.pending);
+  for (const item of queued) {
+    const file = item.pending;
+    if (!file) {
+      continue;
+    }
+    const saved = await uploadFile<Asset>("/api/admin/assets/" + id + "/downloads/" + item.id + "/file", file);
+    const pending = new Map(downloads.value.flatMap((row) => (row.pending && row.id !== item.id ? [[row.id, row.pending] as const] : [])));
+    applySavedDownloads(saved, pending);
+  }
+}
+
 function payload(asDraft = false) {
   const trimmedName = name.value.trim();
   return {
@@ -320,6 +583,12 @@ function payload(asDraft = false) {
       .map((row) => ({ label: row.label.trim(), value: row.value.trim() }))
       .filter((row) => row.label && row.value),
     fonts: fonts.value.map((font) => ({ id: font.id, style: font.style })),
+    pack: pack.value,
+    downloads: downloads.value.map((item) => ({
+      id: item.id,
+      name: item.name.trim() || "File",
+      href: item.file || item.pending ? "" : item.href,
+    })),
     link: link.value,
   };
 }
@@ -339,6 +608,8 @@ function formSnapshot(): string {
     tags: tags.value,
     colors: colors.value.map((row) => [row.label, row.value]),
     fonts: fonts.value.map((font) => [font.style, font.pending?.name ?? "", font.file?.originalName ?? ""]),
+    pack: pack.value,
+    downloads: downloads.value.map((item) => [item.name, item.href, item.pending?.name ?? "", item.file?.originalName ?? ""]),
     selectedFile: selectedFile.value
       ? [selectedFile.value.name, selectedFile.value.size, selectedFile.value.lastModified]
       : null,
@@ -389,7 +660,7 @@ watch(specKind, (kind) => {
 async function openPicker(): Promise<void> {
   pickerOpen.value = true;
   libraryQuery.value = "";
-  linkDraft.value = link.value || "https://";
+  linkDraft.value = link.value;
   linkError.value = "";
   libraryLoading.value = true;
   error.value = "";
@@ -405,32 +676,56 @@ async function openPicker(): Promise<void> {
 function closePicker(): void {
   pickerOpen.value = false;
   libraryQuery.value = "";
-  linkDraft.value = link.value || "https://";
+  linkDraft.value = link.value;
   linkError.value = "";
 }
 
-function useLink(): void {
-  const href = normalizeAssetLink(linkDraft.value);
-  if (!href) {
-    linkError.value = "Use an http or https link.";
-    return;
-  }
+function rememberLink(href: string): void {
   link.value = href;
   if (!name.value.trim()) {
-    name.value = new URL(href).hostname.replace(/^www\./, "");
+    name.value = embedLinkName(href);
   }
+}
+
+function useLink(): void {
+  const href = embedStylesheetHref(linkDraft.value);
+  if (!href) {
+    linkError.value = "Paste an https link or the embed code.";
+    return;
+  }
+  rememberLink(href);
   closePicker();
 }
 
-const previewUrl = ref("");
+function useAssetLink(): void {
+  const href = embedStylesheetHref(assetLinkDraft.value);
+  if (!href) {
+    assetLinkError.value = "Paste an https link or the embed code.";
+    return;
+  }
+  assetLinkError.value = "";
+  rememberLink(href);
+  assetLinkDraft.value = "";
+}
 
-function isImageType(contentType: string): boolean {
-  return contentType === "image/jpeg" || contentType === "image/png" || contentType === "image/gif" || contentType === "image/webp";
+const previewUrl = ref("");
+const fileStamp = ref(0);
+
+function isImageType(contentType: string, name = ""): boolean {
+  return isPreviewImage(contentType, name);
 }
 
 function isImageFile(file: Asset["file"]): boolean {
-  return Boolean(file && isImageType(file.contentType));
+  return Boolean(file && isImageType(file.contentType, file.originalName));
 }
+
+const currentFileSrc = computed(() => {
+  const file = currentFile.value;
+  if (!assetId || !file) {
+    return "";
+  }
+  return "/api/admin/assets/" + assetId + "/file?inline=1&v=" + encodeURIComponent(file.originalName + ":" + file.sizeBytes + ":" + fileStamp.value);
+});
 
 function extensionOf(fileName: string): string {
   const dot = fileName.lastIndexOf(".");
@@ -449,7 +744,7 @@ watch(selectedFile, (file) => {
     URL.revokeObjectURL(previewUrl.value);
     previewUrl.value = "";
   }
-  if (file && isImageType(file.type)) {
+  if (file && isImageType(file.type, file.name)) {
     previewUrl.value = URL.createObjectURL(file);
   }
 });
@@ -465,6 +760,7 @@ async function sendFile(id: string, file: File): Promise<void> {
   try {
     const saved = await uploadFile<Asset>("/api/admin/assets/" + id + "/file", file);
     currentFile.value = saved.file;
+    fileStamp.value += 1;
     selectedFile.value = null;
     libraryPick.value = null;
   } finally {
@@ -480,6 +776,7 @@ async function copyFromLibrary(id: string, sourceId: string): Promise<void> {
       body: JSON.stringify({ sourceId }),
     });
     currentFile.value = saved.file;
+    fileStamp.value += 1;
     libraryPick.value = null;
     selectedFile.value = null;
   } finally {
@@ -604,19 +901,23 @@ async function persist(asDraft: boolean): Promise<boolean> {
     if (assetId) {
       const saved = await api<Asset>("/api/admin/assets/" + assetId, { method: "PATCH", body: JSON.stringify(body) });
       savedFontIds.value = new Set(saved.fonts.map((font) => font.id));
+      savedDownloadIds.value = new Set((saved.downloads ?? []).map((item) => item.id));
       if (selectedFile.value) {
         await sendFile(assetId, selectedFile.value);
       }
       await uploadPendingFonts(assetId);
+      await uploadPendingDownloads(assetId);
     } else {
       const created = await api<Asset>("/api/admin/assets", { method: "POST", body: JSON.stringify(body) });
       savedFontIds.value = new Set(created.fonts.map((font) => font.id));
+      savedDownloadIds.value = new Set((created.downloads ?? []).map((item) => item.id));
       if (selectedFile.value) {
         await sendFile(created.id, selectedFile.value);
       } else if (libraryPick.value) {
         await copyFromLibrary(created.id, libraryPick.value.id);
       }
       await uploadPendingFonts(created.id);
+      await uploadPendingDownloads(created.id);
     }
     confirmClose.value = false;
     await router.push(assetListLocation(body.status, body.categoryId));
@@ -683,6 +984,7 @@ onMounted(async () => {
     if (folder && categories.value.some((category) => category.id === folder)) {
       categoryId.value = folder;
     }
+    pack.value = route.query.kind === "pack";
     captureBaseline();
     return;
   }
@@ -691,6 +993,7 @@ onMounted(async () => {
   creator.value = asset.creator ?? "";
   createdAt.value = asset.createdAt ?? "";
   description.value = asset.description;
+  tabName.value = asset.filter?.trim() ?? "";
   usageInstructions.value = asset.usageInstructions;
   categoryId.value = asset.categoryId ?? "";
   subBrandId.value = asset.subBrandId ?? "";
@@ -702,6 +1005,9 @@ onMounted(async () => {
   colors.value = asset.colors ?? [];
   fonts.value = (asset.fonts ?? []).map((font) => ({ ...font, pending: null }));
   savedFontIds.value = new Set(fonts.value.map((font) => font.id));
+  pack.value = Boolean(asset.pack);
+  downloads.value = (asset.downloads ?? []).map((item) => downloadRow(item, null));
+  savedDownloadIds.value = new Set(downloads.value.map((item) => item.id));
   currentFile.value = asset.file;
   link.value = asset.link ?? "";
   paletteLink.value = asset.palette ?? null;
@@ -745,7 +1051,7 @@ captureBaseline();
           />
         </div>
     <p class="mt-3 text-stone-600">
-      Give the asset a name, choose where it belongs, and attach its file.
+      {{ pack ? "A pack has a cover and the files people download." : "Give the asset a name, choose where it belongs, and attach its file." }}
     </p>
     <p
       v-if="uploadedCount"
@@ -812,6 +1118,35 @@ captureBaseline();
     </div>
     <div class="max-w-2xl px-5 pb-8 sm:px-8">
     <div
+      v-if="!paletteLink"
+      class="mt-8"
+    >
+      <p class="text-sm font-medium">
+        Kind
+      </p>
+      <div class="mt-2 flex flex-wrap gap-2">
+        <button
+          class="rounded-full px-4 py-2 text-sm"
+          :class="pack ? 'border border-stone-300' : 'bg-pea font-bold tracking-tight text-squid'"
+          type="button"
+          @click="chooseSingle"
+        >
+          Single file
+        </button>
+        <button
+          class="rounded-full px-4 py-2 text-sm"
+          :class="pack ? 'bg-pea font-bold tracking-tight text-squid' : 'border border-stone-300'"
+          type="button"
+          @click="pack = true"
+        >
+          Pack
+        </button>
+      </div>
+      <p class="mt-2 text-sm text-stone-500">
+        {{ pack ? "People see the cover. Downloading the pack gives them a zip of the files below, and each file can also be downloaded on its own." : downloads.length ? "Remove the downloadable files before this can be a single file again." : "People download this one file." }}
+      </p>
+    </div>
+    <div
       class="mt-8 rounded-2xl border bg-white p-5"
       :class="droppingFile ? 'border-dashed border-pea bg-pea/15' : 'border-zinc-200'"
       @dragenter.prevent="onFileDragEnter"
@@ -820,8 +1155,14 @@ captureBaseline();
       @drop.prevent="onFileDrop"
     >
       <h2 class="text-lg font-semibold">
-        File
+        {{ motherShape ? "Cover" : "File" }}
       </h2>
+      <p
+        v-if="motherShape"
+        class="mt-1 text-sm text-zinc-500"
+      >
+        This is the image on the card. Changing it does not change the files people download.
+      </p>
       <p
         v-if="currentFile"
         class="mt-2 text-sm text-zinc-600"
@@ -847,10 +1188,10 @@ captureBaseline();
         >
         <PdfPreview
           v-else-if="assetId && currentFile && isPdfFile(currentFile.contentType, currentFile.originalName)"
-          :src="'/api/admin/assets/' + assetId + '/file?inline=1'"
+          :src="currentFileSrc"
         />
         <img
-          v-else-if="libraryPick && isImageType(libraryPick.contentType)"
+          v-else-if="libraryPick && isImageType(libraryPick.contentType, libraryPick.originalName)"
           class="max-h-36 max-w-full object-contain"
           :src="'/api/admin/assets/' + libraryPick.id + '/file?inline=1'"
           :alt="libraryPick.name"
@@ -858,7 +1199,7 @@ captureBaseline();
         <img
           v-else-if="assetId && currentFile && isImageFile(currentFile)"
           class="max-h-36 max-w-full object-contain"
-          :src="'/api/admin/assets/' + assetId + '/file?inline=1'"
+          :src="currentFileSrc"
           :alt="currentFile.originalName"
         >
         <FileKindMark
@@ -868,8 +1209,8 @@ captureBaseline();
       </div>
       <div class="mt-4 flex flex-wrap gap-3">
         <button
-          v-if="assetId && currentFile"
-          class="inline-flex items-center rounded-lg border border-zinc-300 bg-white px-4 py-2.5 text-sm font-medium text-zinc-900"
+          v-if="assetId && currentFile && !motherShape"
+          class="btn-download"
           type="button"
           @click="downloadCurrent"
         >
@@ -884,7 +1225,7 @@ captureBaseline();
           <svg class="h-4 w-4" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M7.25 3.5h1.5V7.25H12.5v1.5H8.75V12.5h-1.5V8.75H3.5v-1.5h3.75V3.5Z" fill="currentColor" />
           </svg>
-          {{ currentFile || selectedFile || libraryPick ? "Replace this file" : "Add a file" }}
+          {{ motherShape ? (currentFile || selectedFile || libraryPick ? "Change cover" : "Add a cover") : (currentFile || selectedFile || libraryPick ? "Replace this file" : "Add a file") }}
         </button>
       </div>
       <p
@@ -905,8 +1246,36 @@ captureBaseline();
           Remove link
         </button>
       </p>
+      <form
+        v-if="!pack"
+        class="mt-4 flex flex-wrap items-end gap-2"
+        @submit.prevent="useAssetLink"
+      >
+        <label class="min-w-0 flex-1 text-sm">
+          <span class="mb-1 block font-medium">Or add a link</span>
+          <textarea
+            v-model="assetLinkDraft"
+            class="h-20 w-full rounded-xl border border-zinc-300 px-3 py-2 font-mono text-xs"
+            placeholder='<link rel="stylesheet" href="https://use.typekit.net/xxxx.css">'
+            aria-label="Asset embed link"
+          />
+        </label>
+        <button
+          class="rounded-full border border-zinc-300 px-4 py-2 text-sm"
+          type="submit"
+        >
+          Add link
+        </button>
+      </form>
+      <p
+        v-if="!pack && assetLinkError"
+        class="mt-2 text-sm text-red-700"
+        role="alert"
+      >
+        {{ assetLinkError }}
+      </p>
       <p class="mt-3 text-sm text-zinc-500">
-        {{ droppingFile ? "Release to add this file." : "Drop a file here to add it. Add a file also lets you upload, add a link, or choose a logo that is already in the library." }}
+        {{ droppingFile ? (motherShape ? "Release to use this image as the cover." : "Release to add this file.") : motherShape ? "Drop an image here to change the cover. You can also upload one, add a link, or choose a file already in the library." : "Drop a file here to add it, or paste a web font embed below. Add a file also lets you upload or choose a file already in the library." }}
       </p>
       <p
         v-if="selectedFile && !assetId"
@@ -973,14 +1342,12 @@ captureBaseline();
             >
               <label class="min-w-56 flex-1 text-sm">
                 <span class="mb-1 block font-medium">Or add a link</span>
-                <input
+                <textarea
                   v-model="linkDraft"
-                  class="w-full rounded-xl border border-zinc-300 px-3 py-2"
-                  type="url"
-                  placeholder="https://"
+                  class="h-20 w-full rounded-xl border border-zinc-300 px-3 py-2 font-mono text-xs"
+                  placeholder='<link rel="stylesheet" href="https://use.typekit.net/xxxx.css">'
                   aria-label="Link"
-                  required
-                >
+                />
               </label>
               <button
                 class="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium"
@@ -1033,7 +1400,7 @@ captureBaseline();
                 >
                   <span class="relative flex h-24 items-center justify-center overflow-hidden rounded-lg bg-zinc-100">
                     <img
-                      v-if="asset.file && isImageType(asset.file.contentType)"
+                      v-if="asset.file && isImageType(asset.file.contentType, asset.file.originalName)"
                       class="max-h-20 max-w-full object-contain"
                       :src="'/api/admin/assets/' + asset.id + '/file?inline=1'"
                       :alt="asset.name"
@@ -1052,6 +1419,123 @@ captureBaseline();
         </div>
       </div>
     </Teleport>
+    <fieldset
+      v-if="pack || downloads.length"
+      class="mt-4 rounded-2xl border bg-white p-5"
+      :class="droppingDownloads ? 'border-dashed border-pea bg-pea/15' : 'border-stone-200'"
+      @dragenter.prevent="onDownloadDragEnter"
+      @dragover.prevent="onDownloadDragEnter"
+      @dragleave.prevent="droppingDownloads = false"
+      @drop.prevent="onDownloadDrop"
+    >
+      <legend class="px-1 text-sm font-medium">
+        Downloadable files
+      </legend>
+      <p class="mt-1 text-sm text-stone-500">
+        {{ droppingDownloads ? "Release to add these files." : "Add the files that belong to this pack, or paste a web font embed. Save the asset to keep new ones. Removing a file takes it out of the zip." }}
+      </p>
+      <ul
+        v-if="downloads.length"
+        class="mt-4 space-y-2"
+      >
+        <li
+          v-for="item in downloads"
+          :key="item.id"
+          class="flex flex-wrap items-center gap-2 rounded-xl border border-stone-200 px-3 py-2"
+        >
+          <input
+            v-model="item.name"
+            class="w-40 rounded-lg border border-stone-300 px-2 py-1 text-sm"
+            maxlength="80"
+            aria-label="Download name"
+          >
+          <span class="min-w-0 flex-1 truncate text-sm text-stone-500">
+            {{ item.pending?.name || item.file?.originalName || item.href || "No file yet" }}
+          </span>
+          <a
+            v-if="assetId && item.file"
+            class="btn-download"
+            :href="'/api/admin/assets/' + assetId + '/downloads/' + item.id + '/file'"
+          >
+            Download
+          </a>
+          <a
+            v-if="item.href && !item.file && !item.pending"
+            class="text-sm font-medium"
+            :href="item.href"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Open
+          </a>
+          <button
+            v-if="item.href && !item.file && !item.pending"
+            class="text-sm font-medium"
+            type="button"
+            @click="copyEmbed(item.id, item.href)"
+          >
+            {{ copiedEmbedId === item.id ? "Copied" : "Copy code" }}
+          </button>
+          <button
+            v-if="!item.href || item.file || item.pending"
+            class="text-sm font-medium"
+            type="button"
+            @click="pickDownloadFile(item.id)"
+          >
+            {{ item.file || item.pending ? "Replace" : "Upload" }}
+          </button>
+          <button
+            class="text-sm text-stone-500"
+            type="button"
+            @click="removeDownload(item.id)"
+          >
+            Remove
+          </button>
+        </li>
+      </ul>
+      <button
+        class="mt-4 rounded-full border border-stone-300 px-4 py-2 text-sm"
+        type="button"
+        @click="pickNewDownloads"
+      >
+        Add files
+      </button>
+      <form
+        class="mt-4 flex flex-wrap items-end gap-2"
+        @submit.prevent="addDownloadLink"
+      >
+        <label class="min-w-0 flex-1 text-sm">
+          <span class="mb-1 block font-medium">Or add a link</span>
+          <textarea
+            v-model="downloadLinkDraft"
+            class="h-20 w-full rounded-xl border border-stone-300 px-3 py-2 font-mono text-xs"
+            placeholder='<link rel="stylesheet" href="https://use.typekit.net/xxxx.css">'
+            aria-label="Embed link"
+          />
+        </label>
+        <button
+          class="rounded-full border border-stone-300 px-4 py-2 text-sm"
+          type="submit"
+        >
+          Add link
+        </button>
+      </form>
+      <p
+        v-if="downloadLinkError"
+        class="mt-2 text-sm text-red-700"
+        role="alert"
+      >
+        {{ downloadLinkError }}
+      </p>
+      <input
+        ref="downloadInput"
+        class="sr-only"
+        type="file"
+        multiple
+        aria-label="Add downloadable files"
+        @change="onDownloadInput"
+      >
+    </fieldset>
     <form
       class="mt-8 space-y-4"
       @submit.prevent="saveAsset"
@@ -1068,6 +1552,13 @@ captureBaseline();
           required
         >
       </label>
+      <p
+        v-if="tabName"
+        class="text-sm font-medium"
+      >
+        Tab
+        <span class="mt-2 block rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 font-normal">{{ tabName }}</span>
+      </p>
       <div class="block text-sm font-medium">
         Creator
         <PeoplePicker
@@ -1125,6 +1616,32 @@ captureBaseline();
           Each code is copied on its own from the library, ready to paste into design software.
         </p>
         <div
+          class="mt-3 flex h-24 items-end justify-between gap-3 rounded-xl border border-stone-300 px-4 py-3"
+          :class="colorPreview ? '' : 'bg-stone-50 text-stone-500'"
+          :style="colorPreview ? { backgroundColor: colorPreview.hex, color: previewInk(colorPreview.hex) } : undefined"
+          role="img"
+          :aria-label="colorPreview ? 'Color preview ' + colorPreview.hex : 'No color preview yet'"
+        >
+          <p class="min-w-0 text-sm">
+            <span class="font-mono">{{ colorPreview ? colorPreview.hex : "No preview yet" }}</span>
+            <span
+              v-if="colorPreview && colorPreview.source !== 'HEX'"
+              class="mt-1 block font-sans text-xs opacity-80"
+            >
+              {{ colorPreview.source === "CMYK" ? "Approximate screen color from CMYK" : "Shown from the RGB value" }}
+            </span>
+          </p>
+          <label class="shrink-0 rounded-lg bg-white/90 p-1 text-stone-900">
+            <span class="sr-only">Pick a color and write it into HEX</span>
+            <input
+              class="block h-8 w-10 cursor-pointer border-0 bg-transparent"
+              type="color"
+              :value="(colorPreview?.hex ?? '#000000').toLowerCase()"
+              @input="onPickColor"
+            >
+          </label>
+        </div>
+        <div
           v-for="(row, index) in colors"
           :key="row.label + '-' + index"
           class="mt-3 grid grid-cols-[7rem_1fr_auto] items-center gap-2"
@@ -1167,7 +1684,7 @@ captureBaseline();
           Type styles
         </legend>
         <p class="mt-1 text-sm text-stone-500">
-          Mark the styles this typeface includes and upload a .ttf or .otf for each one. Each file downloads on its own.
+          These styles are files people download. The cover above is only the picture on the card. Downloading the asset gives them a zip of every font file, and each style can also be downloaded on its own.
         </p>
         <div class="mt-3 flex flex-wrap gap-2">
           <button
@@ -1213,7 +1730,7 @@ captureBaseline();
             </span>
             <a
               v-if="assetId && font.file"
-              class="text-sm font-medium"
+              class="btn-download"
               :href="'/api/admin/assets/' + assetId + '/fonts/' + font.id + '/file'"
             >
               Download

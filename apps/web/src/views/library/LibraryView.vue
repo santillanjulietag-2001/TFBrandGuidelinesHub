@@ -1,18 +1,25 @@
 <script setup lang="ts">
-import { layoutBlocks } from "@tfhub/shared";
+import { embedCode, filesForBlock, imagesForBlock, layoutBlocks } from "@tfhub/shared";
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { api } from "../../api";
+import ColorBreakdown, { type BreakdownColor } from "../../components/ColorBreakdown.vue";
 import ColorCombinationCard from "../../components/ColorCombinationCard.vue";
 import FileLayoutToggle from "../../components/FileLayoutToggle.vue";
 import ImageLightbox from "../../components/ImageLightbox.vue";
 import PdfPreview from "../../components/PdfPreview.vue";
 import RichText from "../../components/RichText.vue";
-import { isPdfFile, openDownload, type DownloadFile } from "../../download";
+import { beginDownload, fileExtension, isPdfFile, openDownload, type DownloadFile } from "../../download";
+import { archivePath, downloadExtensionLabel, packedFilePath, packedFiles, packedLinks, zipFileName, type PackedFile } from "../../pack";
+import { filesForTab, tabsForFiles, type FileGroup } from "../../file-groups";
+import { inlineFileSrc, isPreviewImage } from "../../file-url";
+import { presentAssetTypes } from "../../file-kind-tone";
 import { useFileLayout } from "../../file-layout";
 import type { PublicAsset, PublicCatalog } from "./LibraryLayout.vue";
 import AssetDate from "../../components/AssetDate.vue";
+import FileGroupTabs from "../../components/FileGroupTabs.vue";
 import FileKindMark from "../../components/FileKindMark.vue";
+import SwatchStrip from "../../components/SwatchStrip.vue";
 import PublicAssetCard from "./PublicAssetCard.vue";
 
 type PageFile = {
@@ -23,8 +30,10 @@ type PageFile = {
   sizeBytes: number;
   colors: { label: string; value: string }[];
   styles: string[];
+  groupId?: string;
+  blockId?: string;
 };
-type PageImage = { id: string; originalName: string; contentType: string };
+type PageImage = { id: string; originalName: string; contentType: string; blockId?: string };
 type Combination = { id: string; label: string; note: string; colorIds: string[] };
 type PageSection = {
   id: string;
@@ -34,6 +43,7 @@ type PageSection = {
   images: PageImage[];
   files: PageFile[];
   combinations: Combination[];
+  groups?: FileGroup[];
 };
 type PageDocument = { intro: string; sections: PageSection[] };
 type ColorSpec = { label: string; value: string };
@@ -43,9 +53,14 @@ type Preview = {
   src: string;
   name: string;
   href: string;
-  colors?: { name: string; hex: string }[];
+  colors?: { name: string; hex: string; specs?: ColorSpec[] }[];
   specs?: ColorSpec[];
+  breakdown?: BreakdownColor[];
+  swatch?: string;
   createdAt?: string;
+  parts?: { label: string; href: string; name: string; external?: boolean }[];
+  zip?: boolean;
+  embed?: string;
 };
 
 const catalog = inject<PublicCatalog>("publicCatalog");
@@ -54,8 +69,11 @@ const layout = useFileLayout();
 const page = ref<PageDocument | null>(null);
 const pageError = ref("");
 const preview = ref<Preview | null>(null);
+type PreviewNav = { kind: "page"; id: string } | { kind: "asset"; id: string };
+const previewNav = ref<PreviewNav | null>(null);
 const gallery = ref<{ images: PageImage[]; index: number } | null>(null);
 const copiedKey = ref("");
+const fileTab = ref<Record<string, string>>({});
 const pageChrome = ref<HTMLElement | null>(null);
 const chromeSentinel = ref<HTMLElement | null>(null);
 const chromeTop = ref(0);
@@ -63,36 +81,6 @@ const chromeHeight = ref(0);
 const chromePinned = ref(false);
 const scrollOffset = computed(() => (chromeTop.value + chromeHeight.value + 12) + "px");
 let chromeObserver: ResizeObserver | null = null;
-
-const DESIGN_TYPES = [
-  "PNG",
-  "JPG",
-  "SVG",
-  "GIF",
-  "WEBP",
-  "TIFF",
-  "PSD",
-  "AI",
-  "EPS",
-  "PDF",
-  "INDD",
-  "FIG",
-  "SKETCH",
-  "PPTX",
-  "KEY",
-  "DOCX",
-  "MP4",
-  "MOV",
-  "OTF",
-  "TTF",
-  "WOFF",
-  "WOFF2",
-  "ZIP",
-  "TXT",
-  "TYPE",
-  "LINK",
-  "COMBINATION",
-];
 
 const folderId = computed(() => (typeof route.params.folderId === "string" ? route.params.folderId : ""));
 const simplifiedView = computed(() => route.name === "public-simplified" || route.name === "share-simplified");
@@ -111,14 +99,14 @@ const closedGroups = ref<string[]>([]);
 const folder = computed(() => categories.value.find((category) => category.id === folderId.value) ?? null);
 
 const listed = computed(() =>
-  assets.value.filter((asset) => !asset.tags.includes("download") && asset.palette?.role !== "member"),
+  assets.value.filter((asset) => !asset.tags.includes("download")),
 );
 
 const covers = computed(() =>
   categories.value
     .filter((category) => category.parentId === null)
     .sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name))
-    .map((category) => coverFor(category.id, category.name)),
+    .map((category) => coverFor(category)),
 );
 
 const orderedFolders = computed(() => {
@@ -157,11 +145,7 @@ const categoryChoices = computed(() =>
   orderedFolders.value.filter((category) => listed.value.some((asset) => insideFolder(asset.categoryId, category.id))),
 );
 
-const types = computed(() => {
-  const present = new Set(scopeAssets.value.map((asset) => assetKind(asset)).filter((kind) => kind));
-  const extras = [...present].filter((kind) => !DESIGN_TYPES.includes(kind)).sort();
-  return [...DESIGN_TYPES.filter((kind) => present.has(kind)), ...extras];
-});
+const types = computed(() => presentAssetTypes(scopeAssets.value.map((asset) => assetKind(asset))));
 
 const tags = computed(() => {
   const found = new Set<string>();
@@ -207,7 +191,7 @@ const shownAssets = computed(() => {
 const assetGroups = computed(() => groupAssets(shownAssets.value));
 
 watch([folderId, simplifiedView, allAssetsView, () => catalog?.ready], () => {
-  preview.value = null;
+  closePreview();
   gallery.value = null;
   search.value = "";
   assetType.value = "all";
@@ -242,13 +226,13 @@ watch([foundAssetId, shownAssets, page], async ([id]) => {
 });
 
 onMounted(() => {
-  window.addEventListener("keydown", onEscape);
+  window.addEventListener("keydown", onPreviewKey);
   window.addEventListener("scroll", updatePin, { passive: true });
   void nextTick(bindChrome);
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onEscape);
+  window.removeEventListener("keydown", onPreviewKey);
   window.removeEventListener("scroll", updatePin);
   chromeObserver?.disconnect();
 });
@@ -283,13 +267,33 @@ async function loadPage(): Promise<void> {
   }
 }
 
-function onEscape(event: KeyboardEvent): void {
+function closePreview(): void {
+  preview.value = null;
+  previewNav.value = null;
+}
+
+function onPreviewKey(event: KeyboardEvent): void {
   if (event.key === "Escape") {
     if (gallery.value) {
       gallery.value = null;
       return;
     }
-    preview.value = null;
+    closePreview();
+    return;
+  }
+  if (gallery.value || !preview.value) {
+    return;
+  }
+  const target = event.target;
+  if (target instanceof HTMLElement && target.closest("input, textarea, select, [contenteditable='true']")) {
+    return;
+  }
+  if (event.key === "ArrowLeft") {
+    event.preventDefault();
+    stepPreview(-1);
+  } else if (event.key === "ArrowRight") {
+    event.preventDefault();
+    stepPreview(1);
   }
 }
 
@@ -309,12 +313,8 @@ function fileKind(name: string): string {
   return raw === "JPEG" ? "JPG" : raw.slice(0, 8);
 }
 
-function isImage(contentType: string): boolean {
-  return contentType === "image/jpeg"
-    || contentType === "image/png"
-    || contentType === "image/gif"
-    || contentType === "image/webp"
-    || contentType === "image/svg+xml";
+function isImage(contentType: string, name = ""): boolean {
+  return isPreviewImage(contentType, name);
 }
 
 function formatSize(bytes: number): string {
@@ -338,15 +338,31 @@ function pageFileHref(file: PageFile): string {
   return "/api/library/categories/" + folderId.value + "/page/files/" + file.id;
 }
 
+function pageFileType(file: PageFile): string {
+  return pageAsset(file)?.file?.contentType || file.contentType;
+}
+
+function pagePreviewSrc(file: PageFile): string {
+  return inlineFileSrc(pageFileHref(file), pageAsset(file)?.file ?? file);
+}
+
+function pageShownFile(file: PageFile): { originalName: string; sizeBytes: number } {
+  return pageAsset(file)?.file ?? file;
+}
+
 function downloads(): DownloadFile[] {
   const fromAssets = assets.value.flatMap((asset) => (asset.file
     ? [{ name: asset.file.originalName, href: assetHref(asset), sizeBytes: asset.file.sizeBytes }]
     : []));
-  const fromPage = (page.value?.sections ?? []).flatMap((section) => section.files.map((file) => ({
-    name: file.originalName,
-    href: pageFileHref(file),
-    sizeBytes: file.sizeBytes,
-  })));
+  const fromPage = (page.value?.sections ?? []).flatMap((section) => section.files.flatMap((file) => (
+    pageCombination(file) || file.contentType === "combination"
+      ? []
+      : [{
+          name: file.originalName,
+          href: pageFileHref(file),
+          sizeBytes: file.sizeBytes,
+        }]
+  )));
   return [...fromAssets, ...fromPage];
 }
 
@@ -358,34 +374,83 @@ function swatchesOf(asset: PublicAsset): string[] {
   return asset.combination ? resolvedColors(asset.combination).map((color) => color.hex) : [];
 }
 
-function openAsset(asset: PublicAsset): void {
-  if (asset.link && !asset.file) {
-    openExternal(asset.link);
-    return;
+function primaryEmbed(asset: PublicAsset | null | undefined): string {
+  if (!asset) {
+    return "";
   }
-  if (asset.combination) {
+  if (asset.link) {
+    return asset.link;
+  }
+  const links = packedLinks(asset);
+  return links.length > 0 && packedFiles(asset).length === 0 ? links[0]?.href ?? "" : "";
+}
+
+function embedSnippetFor(asset: PublicAsset | null | undefined): string {
+  const href = primaryEmbed(asset);
+  return href ? embedCode(href) : "";
+}
+
+function openAsset(asset: PublicAsset): void {
+  const nav: PreviewNav = { kind: "asset", id: asset.id };
+  const snippet = embedSnippetFor(asset);
+  if (asset.palette?.role === "group") {
+    const breakdown = paletteBreakdown(asset);
+    if (breakdown.length > 0 || !asset.file) {
+      previewNav.value = nav;
+      preview.value = palettePreview(asset, breakdown);
+      return;
+    }
+  }
+  if (snippet && !asset.file && packedFiles(asset).length === 0) {
+    previewNav.value = nav;
     preview.value = {
       title: asset.name,
-      contentType: "combination",
+      contentType: "text/css",
       src: "",
       name: asset.name,
       href: "",
-      colors: resolvedColors(asset.combination),
+      embed: snippet,
+      specs: colorSpecs(asset.colors),
       createdAt: asset.createdAt,
     };
     return;
   }
-  if (!asset.file) {
+  if (asset.combination) {
+    previewNav.value = nav;
+    preview.value = combinationPreview(asset.name, asset.combination, asset.createdAt);
     return;
   }
+  if (asset.palette?.role === "member" && !asset.file) {
+    previewNav.value = nav;
+    preview.value = {
+      title: asset.name,
+      contentType: "color",
+      src: "",
+      name: asset.name,
+      href: "",
+      specs: colorSpecs(asset.colors),
+      swatch: swatch(asset),
+      createdAt: asset.createdAt,
+    };
+    return;
+  }
+  const parts = partList(asset).filter((part) => !snippet || part.href !== primaryEmbed(asset));
+  const files = packedFiles(asset);
+  if (!asset.file && files.length === 0 && parts.length === 0 && !snippet) {
+    return;
+  }
+  previewNav.value = nav;
   preview.value = {
     title: asset.name,
-    contentType: asset.file.contentType,
-    src: assetHref(asset) + "?inline=1",
-    name: asset.file.originalName,
-    href: assetHref(asset),
+    contentType: asset.file?.contentType ?? (files.length ? "application/zip" : "text/css"),
+    src: asset.file ? inlineFileSrc(assetHref(asset), asset.file) : "",
+    name: files.length && !snippet ? zipFileName(asset.name) : asset.file?.originalName ?? asset.name,
+    href: snippet ? "" : files.length ? archivePath("library", asset.id) : asset.file ? assetHref(asset) : "",
     specs: colorSpecs(asset.colors),
     createdAt: asset.createdAt,
+    parts,
+    zip: !snippet && files.length > 0,
+    embed: snippet,
   };
 }
 
@@ -396,11 +461,26 @@ function pageAssetDate(file: PageFile): string {
   return assets.value.find((item) => item.id === file.assetId)?.createdAt ?? "";
 }
 
+function pageAsset(file: PageFile): PublicAsset | undefined {
+  return file.assetId ? assets.value.find((item) => item.id === file.assetId) : undefined;
+}
+
+function pageFileLabel(file: PageFile): string {
+  const name = pageAsset(file)?.name.trim() ?? "";
+  return name || file.originalName;
+}
+
+function pageCombination(file: PageFile) {
+  return pageAsset(file)?.combination ?? null;
+}
+
+function pageSwatches(file: PageFile): string[] {
+  const combination = pageCombination(file);
+  return combination ? resolvedColors(combination).map((color) => color.hex) : [];
+}
+
 function pageLink(file: PageFile): string {
-  if (!file.assetId) {
-    return "";
-  }
-  const asset = assets.value.find((item) => item.id === file.assetId);
+  const asset = pageAsset(file);
   return asset?.link && !asset.file ? asset.link : "";
 }
 
@@ -413,24 +493,114 @@ function linkHost(link: string): string {
 }
 
 function openPageFile(file: PageFile): void {
-  const link = pageLink(file);
-  if (link) {
-    openExternal(link);
+  const nav: PreviewNav = { kind: "page", id: file.id };
+  const asset = pageAsset(file);
+  const snippet = embedSnippetFor(asset);
+  if (asset?.palette?.role === "group") {
+    const breakdown = paletteBreakdown(asset);
+    if (breakdown.length > 0 || !asset.file) {
+      previewNav.value = nav;
+      preview.value = palettePreview(asset, breakdown);
+      return;
+    }
+  }
+  const combination = pageCombination(file);
+  if (combination || file.contentType === "combination") {
+    previewNav.value = nav;
+    preview.value = combinationPreview(asset?.name || file.originalName, combination, pageAssetDate(file));
     return;
   }
+  const files = asset ? packedFiles(asset) : [];
+  const parts = (asset ? partList(asset) : []).filter((part) => !snippet || part.href !== primaryEmbed(asset));
+  previewNav.value = nav;
   preview.value = {
-    title: file.originalName,
-    contentType: file.contentType,
-    src: pageFileHref(file) + "?inline=1",
-    name: file.originalName,
-    href: pageFileHref(file),
+    title: asset?.name || file.originalName,
+    contentType: pageFileType(file),
+    src: pagePreviewSrc(file),
+    name: files.length && !snippet ? zipFileName(asset?.name || file.originalName) : file.originalName,
+    href: snippet ? "" : files.length && asset ? archivePath("library", asset.id) : pageFileHref(file),
     specs: fileSpecs(file),
     createdAt: pageAssetDate(file),
+    parts,
+    zip: !snippet && files.length > 0,
+    embed: snippet,
   };
 }
 
+function opensPreview(asset: PublicAsset): boolean {
+  if (asset.palette?.role === "group") {
+    const breakdown = paletteBreakdown(asset);
+    if (breakdown.length > 0 || !asset.file) {
+      return true;
+    }
+  }
+  if (primaryEmbed(asset)) {
+    return true;
+  }
+  if (asset.link && !asset.file) {
+    return false;
+  }
+  if (asset.combination || (asset.palette?.role === "member" && !asset.file)) {
+    return true;
+  }
+  return Boolean(asset.file) || partList(asset).length > 0;
+}
+
+const pagePreviewFiles = computed(() => {
+  const files: PageFile[] = [];
+  for (const section of page.value?.sections ?? []) {
+    for (const block of layoutBlocks(section)) {
+      if (block.type !== "assets") {
+        continue;
+      }
+      for (const file of shownFiles(section, block.id)) {
+        if (embedSnippetFor(pageAsset(file)) || !pageLink(file)) {
+          files.push(file);
+        }
+      }
+    }
+  }
+  return files;
+});
+
+const assetPreviewList = computed(() => shownAssets.value.filter((asset) => opensPreview(asset)));
+
+const previewQueue = computed(() => (
+  previewNav.value?.kind === "page" ? pagePreviewFiles.value : assetPreviewList.value
+));
+
+const previewIndex = computed(() => {
+  const id = previewNav.value?.id;
+  if (!id) {
+    return -1;
+  }
+  return previewQueue.value.findIndex((item) => item.id === id);
+});
+
+const canStepPreview = computed(() => previewIndex.value >= 0 && previewQueue.value.length > 1);
+
+function stepPreview(delta: number): void {
+  const nav = previewNav.value;
+  if (!nav || !canStepPreview.value) {
+    return;
+  }
+  if (nav.kind === "page") {
+    const files = pagePreviewFiles.value;
+    const next = files[(previewIndex.value + delta + files.length) % files.length];
+    if (next) {
+      openPageFile(next);
+    }
+    return;
+  }
+  const rows = assetPreviewList.value;
+  const next = rows[(previewIndex.value + delta + rows.length) % rows.length];
+  if (next) {
+    openAsset(next);
+  }
+}
+
 function colorSpecs(rows: ColorSpec[] | undefined): ColorSpec[] {
-  const order = ["hex", "rgb", "cmyk", "pantone"];
+  const order = ["hex", "rgb", "cmyk", "pantone", "ral"];
   return (rows ?? [])
     .filter((row) => row.label.trim() && row.value.trim())
     .slice()
@@ -443,15 +613,131 @@ function colorSpecs(rows: ColorSpec[] | undefined): ColorSpec[] {
 
 function fileSpecs(file: PageFile): ColorSpec[] {
   const linked = file.assetId ? assets.value.find((item) => item.id === file.assetId) : undefined;
-  const fromAsset = colorSpecs(linked?.colors);
-  return fromAsset.length > 0 ? fromAsset : colorSpecs(file.colors);
+  const fromAsset = linked?.colors ?? [];
+  const present = new Set(fromAsset.filter((row) => row.label.trim() && row.value.trim()).map((row) => row.label.trim().toLowerCase()));
+  const extra = (file.colors ?? []).filter((row) => row.label.trim() && row.value.trim() && !present.has(row.label.trim().toLowerCase()));
+  const rows = fromAsset.length > 0 ? [...fromAsset, ...extra] : file.colors;
+  return colorSpecs(rows);
+}
+
+function specHex(specs: ColorSpec[] | undefined): string {
+  const hex = specs?.find((row) => row.label.trim().toLowerCase() === "hex")?.value.trim() ?? "";
+  const match = hex.match(/^#?([0-9a-fA-F]{6})$/);
+  return match ? "#" + match[1] : "";
+}
+
+function soloColorHex(file: PageFile): string {
+  if (pageLink(file) || pageCombination(file) || file.contentType === "combination") {
+    return "";
+  }
+  const asset = pageAsset(file);
+  if (asset?.palette?.role === "group") {
+    return "";
+  }
+  return specHex(fileSpecs(file));
 }
 
 function downloadCurrent(): void {
   if (!preview.value) {
     return;
   }
+  if (preview.value.zip) {
+    beginDownload([{ extension: "ZIP", href: preview.value.href, name: preview.value.name }]);
+    return;
+  }
   openDownload(preview.value.name, preview.value.href, downloads());
+}
+
+function partList(asset: PublicAsset): { label: string; href: string; name: string; external?: boolean }[] {
+  const parts: { label: string; href: string; name: string; external?: boolean }[] = [
+    ...packedFiles(asset).map((file) => ({
+      label: file.label,
+      href: packedFilePath("library", asset.id, file),
+      name: file.originalName,
+    })),
+    ...packedLinks(asset).map((item) => ({
+      label: item.label,
+      href: item.href,
+      name: item.label,
+      external: true,
+    })),
+  ];
+  if (asset.link && !parts.some((part) => part.href === asset.link)) {
+    parts.push({ label: "Web font", href: asset.link, name: "Web font", external: true });
+  }
+  return parts;
+}
+
+function downloadPacked(assetId: string, file: PackedFile): void {
+  beginDownload([{
+    extension: fileExtension(file.originalName),
+    href: packedFilePath("library", assetId, file),
+    name: file.originalName,
+  }]);
+}
+
+function downloadPublicAsset(asset: PublicAsset): void {
+  const embedHref = primaryEmbed(asset);
+  if (embedHref) {
+    copyEmbed(embedHref);
+    return;
+  }
+  const links = packedLinks(asset);
+  if (asset.link && !asset.file && packedFiles(asset).length === 0 && links.length === 0) {
+    openExternal(asset.link);
+    return;
+  }
+  if (!asset.file && packedFiles(asset).length === 0 && links.length > 0) {
+    openExternal(links[0]?.href ?? "");
+    return;
+  }
+  if (packedFiles(asset).length) {
+    beginDownload([{
+      extension: "ZIP",
+      href: archivePath("library", asset.id),
+      name: zipFileName(asset.name),
+    }]);
+    return;
+  }
+  if (asset.file) {
+    downloadNamed(asset.file.originalName, assetHref(asset));
+  }
+}
+
+function downloadPublicFile(file: PageFile): void {
+  const embedHref = primaryEmbed(pageAsset(file));
+  if (embedHref) {
+    copyEmbed(embedHref);
+    return;
+  }
+  const link = pageLink(file);
+  if (link) {
+    openExternal(link);
+    return;
+  }
+  const asset = pageAsset(file);
+  const links = asset ? packedLinks(asset) : [];
+  if (asset && packedFiles(asset).length) {
+    beginDownload([{
+      extension: "ZIP",
+      href: archivePath("library", asset.id),
+      name: zipFileName(asset.name),
+    }]);
+    return;
+  }
+  if (asset && !asset.file && links.length > 0) {
+    openExternal(links[0]?.href ?? "");
+    return;
+  }
+  downloadNamed(file.originalName, pageFileHref(file));
+}
+
+function downloadPagePart(file: PageFile, item: PackedFile): void {
+  const asset = pageAsset(file);
+  if (!asset) {
+    return;
+  }
+  downloadPacked(asset.id, item);
 }
 
 function downloadNamed(name: string, href: string): void {
@@ -474,9 +760,27 @@ function swatch(asset: PublicAsset): string {
   return match ? "#" + match[1] : "#e4e4e7";
 }
 
-function coverFor(id: string, name: string): { id: string; name: string; image: string; contain: boolean; swatches: string[] } {
+function coverFor(category: { id: string; name: string; cover?: string; coverAssetId?: string }): { id: string; name: string; image: string; contain: boolean; swatches: string[] } {
+  const id = category.id;
+  const name = category.name;
+  if (category.cover === "palette" && category.coverAssetId) {
+    const palette = assets.value.find((asset) => asset.id === category.coverAssetId && asset.palette?.role === "group");
+    const swatches = palette ? membersOf(palette).map((member) => swatch(member)) : [];
+    if (swatches.length) {
+      return { id, name, image: "", contain: false, swatches };
+    }
+  }
+  if (category.cover && category.cover !== "palette") {
+    return {
+      id,
+      name,
+      image: "/api/library/categories/" + id + "/cover",
+      contain: category.cover === "svg",
+      swatches: [],
+    };
+  }
   const rows = listed.value.filter((asset) => insideFolder(asset.categoryId, id));
-  const pictures = rows.filter((asset) => isImage(asset.file?.contentType ?? ""));
+  const pictures = rows.filter((asset) => isImage(asset.file?.contentType ?? "", asset.file?.originalName ?? ""));
   const example = pictures.find((asset) => /example|photo|illustration|pattern|texture|icon/i.test(asset.name));
   const featured = pictures.find((asset) => asset.featured);
   const picture = featured ?? example ?? pictures.find((asset) => asset.file?.contentType !== "image/svg+xml") ?? pictures[0];
@@ -494,7 +798,7 @@ function coverFor(id: string, name: string): { id: string; name: string; image: 
   return {
     id,
     name,
-    image: assetHref(picture) + "?inline=1",
+    image: inlineFileSrc(assetHref(picture), picture.file),
     contain,
     swatches: [],
   };
@@ -504,8 +808,8 @@ function colorName(asset: PublicAsset): string {
   return asset.file?.originalName.replace(/\.[^.]+$/, "").trim() || asset.name.trim();
 }
 
-function resolvedColors(combo: Combination): { name: string; hex: string }[] {
-  const colors = [];
+function resolvedColors(combo: Combination): BreakdownColor[] {
+  const colors: BreakdownColor[] = [];
   const seen = new Set<string>();
   for (const ref of combo.colorIds) {
     const asset = assets.value.find((item) => item.id === ref)
@@ -518,9 +822,86 @@ function resolvedColors(combo: Combination): { name: string; hex: string }[] {
       continue;
     }
     seen.add(asset.id);
-    colors.push({ name: colorName(asset), hex });
+    colors.push({
+      id: asset.id,
+      name: colorName(asset),
+      hex,
+      createdAt: asset.createdAt,
+      specs: colorSpecs(asset.colors),
+    });
   }
   return colors;
+}
+
+function paletteBreakdown(asset: PublicAsset): BreakdownColor[] {
+  return membersOf(asset).map((member) => ({
+    id: member.id,
+    name: member.name.trim() || colorName(member),
+    hex: swatch(member),
+    createdAt: member.createdAt,
+    specs: colorSpecs(member.colors),
+  }));
+}
+
+function palettePreview(asset: PublicAsset, breakdown: BreakdownColor[]): Preview {
+  return {
+    title: assetLabel(asset),
+    contentType: "palette",
+    src: "",
+    name: asset.file?.originalName || asset.name,
+    href: asset.file ? assetHref(asset) : "",
+    breakdown,
+    createdAt: asset.createdAt,
+  };
+}
+
+function combinationPreview(title: string, combo: Combination | null, createdAt?: string): Preview {
+  const colors = combo ? resolvedColors(combo) : [];
+  return {
+    title,
+    contentType: "combination",
+    src: "",
+    name: title,
+    href: "",
+    colors: colors.map((color) => ({ name: color.name, hex: color.hex, specs: color.specs })),
+    breakdown: colors,
+    createdAt,
+  };
+}
+
+function downloadColorSheet(colors: BreakdownColor[], title: string): void {
+  const lines = [title.trim() || "Colors", ""];
+  if (colors.length === 0) {
+    lines.push("This palette has no colors yet.");
+  }
+  colors.forEach((color, index) => {
+    lines.push(color.name.trim() || "Color " + (index + 1));
+    if (color.specs.length === 0) {
+      lines.push("No color values yet.");
+    } else {
+      for (const spec of color.specs) {
+        lines.push(spec.label.toUpperCase().padEnd(8, " ") + spec.value.trim());
+      }
+    }
+    lines.push("");
+  });
+  const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  const cleaned = (title.trim() || "Colors").replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").slice(0, 80);
+  link.href = url;
+  link.download = cleaned + ".txt";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+function downloadPreviewSheet(): void {
+  if (!preview.value?.breakdown) {
+    return;
+  }
+  downloadColorSheet(preview.value.breakdown, preview.value.title);
 }
 
 async function copyColor(key: string, value: string): Promise<void> {
@@ -552,7 +933,14 @@ async function copyColor(key: string, value: string): Promise<void> {
   }, 1200);
 }
 
+function copyEmbed(href: string): void {
+  void copyColor("embed-" + href, embedCode(href));
+}
+
 function assetKind(asset: PublicAsset): string {
+  if (asset.palette?.role === "group") {
+    return "PALETTE";
+  }
   if (asset.combination) {
     return "COMBINATION";
   }
@@ -665,7 +1053,33 @@ function categoryName(categoryId: string | null): string {
 }
 
 function assetLabel(asset: PublicAsset): string {
+  if (asset.palette?.role === "member") {
+    return asset.name;
+  }
   return asset.file?.originalName || asset.name;
+}
+
+function sectionTabs(section: PageSection): FileGroup[] {
+  return tabsForFiles(section.groups);
+}
+
+function shownFiles(section: PageSection, blockId: string): PageFile[] {
+  const owned = filesForBlock(section.files, layoutBlocks(section), blockId);
+  return filesForTab(owned, sectionTabs(section), fileTab.value[blockId] ?? "");
+}
+
+function fileTabName(section: PageSection, file: PageFile, blockId: string): string {
+  if (fileTab.value[blockId]) {
+    return "";
+  }
+  if (!file.groupId) {
+    return "";
+  }
+  return section.groups?.find((group) => group.id === file.groupId)?.name.trim() ?? "";
+}
+
+function pickFileTab(sectionId: string, groupId: string): void {
+  fileTab.value = { ...fileTab.value, [sectionId]: groupId };
 }
 
 function scrollToAssets(): void {
@@ -885,10 +1299,10 @@ function bindChrome(): void {
         :key="block.id"
       >
         <h2
-          v-if="block.type === 'title' && section.title"
-          class="border-l-4 border-pea pl-3 text-xl font-semibold"
+          v-if="block.type === 'title' && block.body.trim()"
+          class="mt-8 border-l-4 border-pea pl-3 text-xl font-semibold first:mt-0"
         >
-          {{ section.title }}
+          {{ block.body }}
         </h2>
         <RichText
           v-else-if="block.type === 'text' && block.body"
@@ -896,38 +1310,68 @@ function bindChrome(): void {
           :text="block.body"
         />
         <div
-          v-else-if="block.type === 'assets' && section.files.length"
-          class="mt-4 grid gap-3 sm:grid-cols-2"
+          v-else-if="block.type === 'assets' && filesForBlock(section.files, layoutBlocks(section), block.id).length"
+          class="mt-4"
         >
+          <FileGroupTabs
+            :groups="sectionTabs(section)"
+            :model-value="fileTab[block.id] ?? ''"
+            @update:model-value="pickFileTab(block.id, $event)"
+          />
+          <p
+            v-if="shownFiles(section, block.id).length === 0"
+            class="rounded-xl border border-dashed border-zinc-300 px-4 py-8 text-center text-sm text-zinc-500"
+          >
+            No files in this tab.
+          </p>
           <div
-            v-for="file in section.files"
+            v-else
+            class="grid gap-3"
+            :class="shownFiles(section, block.id).some((file) => soloColorHex(file)) ? 'sm:grid-cols-2 lg:grid-cols-3' : 'sm:grid-cols-2'"
+          >
+          <div
+            v-for="file in shownFiles(section, block.id)"
             :key="file.id"
             class="rounded-xl border border-zinc-200 p-3"
+            :class="soloColorHex(file) ? '' : shownFiles(section, block.id).some((item) => soloColorHex(item)) ? 'lg:col-span-2' : ''"
           >
             <button
               class="w-full text-left"
               type="button"
               @click="openPageFile(file)"
             >
-              <span class="relative flex h-36 items-center justify-center overflow-hidden rounded-lg bg-zinc-100">
-                <img
-                  v-if="isImage(file.contentType)"
-                  class="max-h-32 max-w-full object-contain"
-                  :src="pageFileHref(file) + '?inline=1'"
-                  :alt="file.originalName"
-                >
-                <FileKindMark
-                  v-else
-                  :kind="pageLink(file) ? 'LINK' : fileKind(file.originalName)"
-                />
+              <span
+                class="relative flex items-center justify-center overflow-hidden rounded-lg"
+                :class="soloColorHex(file) ? 'h-14' : 'h-36 bg-zinc-100'"
+                :style="soloColorHex(file) ? { backgroundColor: soloColorHex(file) } : undefined"
+              >
+                <template v-if="!soloColorHex(file)">
+                  <SwatchStrip
+                    v-if="pageSwatches(file).length && !isImage(pageFileType(file), pageShownFile(file).originalName)"
+                    :colors="pageSwatches(file)"
+                  />
+                  <img
+                    v-else-if="isImage(pageFileType(file), pageShownFile(file).originalName)"
+                    class="max-h-32 max-w-full object-contain"
+                    :src="pagePreviewSrc(file)"
+                    :alt="pageFileLabel(file)"
+                  >
+                  <FileKindMark
+                    v-else
+                    :kind="pageLink(file) ? 'LINK' : pageCombination(file) || file.contentType === 'combination' ? 'MIX' : fileKind(pageShownFile(file).originalName)"
+                  />
+                </template>
               </span>
-              <span class="mt-3 block truncate text-sm font-medium">{{ file.originalName }}</span>
-              <span class="text-xs text-zinc-500">{{ pageLink(file) ? "LINK · " + linkHost(pageLink(file)) : fileKind(file.originalName) + " · " + formatSize(file.sizeBytes) }}</span>
+              <span
+                class="block truncate text-sm font-medium"
+                :class="soloColorHex(file) ? 'mt-2' : 'mt-3'"
+              >{{ pageFileLabel(file) }}</span>
+              <span class="text-xs text-zinc-500">{{ pageLink(file) ? "LINK · " + linkHost(pageLink(file)) : pageCombination(file) || file.contentType === "combination" ? "Color combination" : fileKind(pageShownFile(file).originalName) + " · " + formatSize(pageShownFile(file).sizeBytes) }}<template v-if="fileTabName(section, file, block.id)"> · {{ fileTabName(section, file, block.id) }}</template></span>
               <AssetDate :value="pageAssetDate(file)" />
             </button>
             <ul
               v-if="fileSpecs(file).length"
-              class="mt-3 space-y-1"
+              :class="soloColorHex(file) ? 'mt-2 space-y-0.5' : 'mt-3 space-y-1'"
             >
               <li
                 v-for="color in fileSpecs(file)"
@@ -935,7 +1379,7 @@ function bindChrome(): void {
                 class="flex items-center gap-2"
               >
                 <span class="w-16 shrink-0 text-[10px] font-medium uppercase tracking-wide text-zinc-400">{{ color.label }}</span>
-                <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ color.value }}</span>
+                <span class="min-w-0 flex-1 font-mono text-xs" :class="soloColorHex(file) ? 'break-words' : 'truncate'">{{ color.value }}</span>
                 <button
                   class="rounded-md px-2 py-1 text-xs text-zinc-500 hover:bg-zinc-100"
                   type="button"
@@ -945,26 +1389,76 @@ function bindChrome(): void {
                 </button>
               </li>
             </ul>
-            <button
-              class="mt-3 rounded-full bg-pea px-3 py-2 text-sm font-bold tracking-tight text-squid"
-              type="button"
-              @click="pageLink(file) ? openExternal(pageLink(file)) : downloadNamed(file.originalName, pageFileHref(file))"
+            <ul
+              v-if="packedFiles(pageAsset(file)).length || packedLinks(pageAsset(file)).some((item) => item.href !== primaryEmbed(pageAsset(file)))"
+              class="mt-3 space-y-1"
             >
-              {{ pageLink(file) ? "Open link" : "Download" }}
+              <li
+                v-for="item in packedFiles(pageAsset(file))"
+                :key="item.kind + item.id"
+                class="flex items-center justify-between gap-2 text-sm"
+              >
+                <span>{{ item.label }}</span>
+                <button
+                  class="btn-download"
+                  type="button"
+                  @click="downloadPagePart(file, item)"
+                >
+                  {{ downloadExtensionLabel(item.originalName) }}
+                </button>
+              </li>
+              <li
+                v-for="item in packedLinks(pageAsset(file)).filter((item) => item.href !== primaryEmbed(pageAsset(file)))"
+                :key="'link-' + item.id"
+                class="flex items-center justify-between gap-2 text-sm"
+              >
+                <span class="min-w-0 truncate">{{ item.label }}</span>
+                <button
+                  class="btn-download"
+                  type="button"
+                  @click="openExternal(item.href)"
+                >
+                  Open link
+                </button>
+              </li>
+            </ul>
+            <div
+              v-if="embedSnippetFor(pageAsset(file))"
+              :class="soloColorHex(file) ? 'mt-2' : 'mt-3'"
+            >
+              <p class="break-all rounded-lg bg-zinc-100 px-3 py-2 font-mono text-xs">
+                {{ embedSnippetFor(pageAsset(file)) }}
+              </p>
+              <button
+                class="btn-download mt-2"
+                type="button"
+                @click="primaryEmbed(pageAsset(file)) && copyEmbed(primaryEmbed(pageAsset(file)))"
+              >
+                {{ copiedKey === "embed-" + primaryEmbed(pageAsset(file)) ? "Copied" : "Copy code" }}
+              </button>
+            </div>
+            <button
+              v-else-if="pageLink(file) || (file.contentType !== 'combination' && !pageCombination(file)) || packedFiles(pageAsset(file)).length || packedLinks(pageAsset(file)).length"
+              :class="soloColorHex(file) ? 'btn-download mt-2' : 'btn-download mt-3'"
+              type="button"
+              @click="downloadPublicFile(file)"
+            >
+              {{ pageLink(file) || (!pageAsset(file)?.file && packedFiles(pageAsset(file)).length === 0 && packedLinks(pageAsset(file)).length) ? "Open link" : "Download" }}
             </button>
+          </div>
           </div>
         </div>
         <div
-          v-else-if="block.type === 'pictures' && section.images.length"
+          v-else-if="block.type === 'pictures' && imagesForBlock(section.images, layoutBlocks(section), block.id).length"
           class="mt-4 grid gap-3 sm:grid-cols-2"
         >
           <button
-            v-for="(image, index) in section.images"
+            v-for="(image, index) in imagesForBlock(section.images, layoutBlocks(section), block.id)"
             :key="image.id"
             class="relative cursor-zoom-in overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50 text-left"
             type="button"
             :aria-label="'View ' + image.originalName + ' larger'"
-            @click="openPictures(section.images, index)"
+            @click="openPictures(imagesForBlock(section.images, layoutBlocks(section), block.id), index)"
           >
             <img
               class="w-full"
@@ -1174,10 +1668,15 @@ function bindChrome(): void {
                   @click="openAsset(asset)"
                 >
                   <span class="relative flex h-14 w-32 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-zinc-100">
+                    <span
+                      v-if="asset.palette?.role === 'member'"
+                      class="h-full w-full"
+                      :style="{ backgroundColor: swatch(asset) }"
+                    />
                     <img
-                      v-if="asset.file && isImage(asset.file.contentType)"
+                      v-else-if="asset.file && isImage(asset.file.contentType, asset.file.originalName)"
                       class="h-full w-full object-contain"
-                      :src="assetHref(asset) + '?inline=1'"
+                      :src="inlineFileSrc(assetHref(asset), asset.file)"
                       :alt="assetLabel(asset)"
                     >
                     <span
@@ -1221,11 +1720,17 @@ function bindChrome(): void {
                       <template v-if="asset.palette?.role === 'group'">
                         Palette · {{ membersOf(asset).length }} colors
                       </template>
+                      <template v-else-if="asset.palette?.role === 'member'">
+                        Color
+                      </template>
                       <template v-else-if="asset.combination">
                         Color combination
                       </template>
                       <template v-else-if="asset.link && !asset.file">
                         LINK | {{ linkHost(asset.link) }}
+                      </template>
+                      <template v-else-if="asset.pack">
+                        Pack
                       </template>
                       <template v-else-if="!asset.file && asset.fonts.some((font) => font.file)">
                         Typography
@@ -1238,27 +1743,12 @@ function bindChrome(): void {
                   </span>
                 </button>
                 <button
-                  class="shrink-0 rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-30"
+                  class="btn-download"
                   type="button"
-                  :disabled="!asset.file && !asset.link"
-                  :aria-label="asset.link && !asset.file ? 'Open link' : 'Download'"
-                  :title="asset.link && !asset.file ? 'Open link' : 'Download'"
-                  @click="asset.link && !asset.file ? openExternal(asset.link) : asset.file && downloadNamed(asset.file.originalName, assetHref(asset))"
+                  :disabled="!asset.file && !asset.link && packedFiles(asset).length === 0 && packedLinks(asset).length === 0"
+                  @click="downloadPublicAsset(asset)"
                 >
-                  <svg
-                    class="h-4 w-4"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.75"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M12 3v12" />
-                    <path d="m7 10 5 5 5-5" />
-                    <path d="M5 21h14" />
-                  </svg>
+                  {{ primaryEmbed(asset) ? (copiedKey === "embed-" + primaryEmbed(asset) ? "Copied" : "Copy code") : asset.link && !asset.file && packedFiles(asset).length === 0 || (!asset.file && packedFiles(asset).length === 0 && packedLinks(asset).length) ? "Open link" : "Download" }}
                 </button>
               </article>
               <template v-else>
@@ -1274,7 +1764,7 @@ function bindChrome(): void {
                   :swatches="swatchesOf(asset)"
                   :eyebrow="showCategoryLabel(Boolean(group.label)) ? categoryName(asset.categoryId) : ''"
                   @open="openAsset(asset)"
-                  @download="asset.link && !asset.file ? openExternal(asset.link) : asset.file && downloadNamed(asset.file.originalName, assetHref(asset))"
+                  @download="downloadPublicAsset(asset)"
                 />
               </template>
             </li>
@@ -1293,42 +1783,108 @@ function bindChrome(): void {
     <div
       v-if="preview"
       class="fixed inset-0 z-50 flex items-end justify-center bg-squid/40 p-4 sm:items-center"
-      @click.self="preview = null"
+      @click.self="closePreview"
     >
       <div
-        class="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl"
+        class="relative flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl"
         role="dialog"
         aria-modal="true"
         :aria-label="preview.title"
       >
+        <button
+          v-if="canStepPreview"
+          class="absolute left-3 top-1/2 z-10 grid h-10 w-10 -translate-y-1/2 place-items-center rounded-full bg-white text-squid shadow ring-1 ring-zinc-200"
+          type="button"
+          aria-label="Previous asset"
+          @click="stepPreview(-1)"
+        >
+          <svg
+            class="h-5 w-5"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m15 6-6 6 6 6" />
+          </svg>
+        </button>
+        <button
+          v-if="canStepPreview"
+          class="absolute right-3 top-1/2 z-10 grid h-10 w-10 -translate-y-1/2 place-items-center rounded-full bg-white text-squid shadow ring-1 ring-zinc-200"
+          type="button"
+          aria-label="Next asset"
+          @click="stepPreview(1)"
+        >
+          <svg
+            class="h-5 w-5"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m9 6 6 6-6 6" />
+          </svg>
+        </button>
         <div class="flex items-start justify-between gap-3 px-5 py-4">
           <div class="min-w-0">
             <h2 class="truncate text-lg font-semibold">
               {{ preview.title }}
             </h2>
             <AssetDate :value="preview.createdAt" />
+            <p
+              v-if="canStepPreview"
+              class="mt-1 text-sm text-zinc-500"
+            >
+              {{ previewIndex + 1 }} / {{ previewQueue.length }}
+            </p>
           </div>
           <button
             class="rounded-lg px-3 py-2 text-sm"
             type="button"
-            @click="preview = null"
+            @click="closePreview"
           >
             Close
           </button>
         </div>
         <div
-          class="relative mx-5 overflow-hidden rounded-xl bg-zinc-100"
-          :class="preview.specs?.length ? 'h-48' : 'min-h-72 flex-1'"
+          v-if="preview.breakdown"
+          class="mx-5 mb-1 min-h-0 flex-1 space-y-3 overflow-auto"
         >
           <ColorCombinationCard
             v-if="preview.contentType === 'combination'"
-            class="m-4"
             :label="preview.title"
-            :note="''"
+            note=""
             :colors="preview.colors ?? []"
           />
+          <ColorBreakdown
+            v-if="preview.contentType !== 'combination' && preview.breakdown.length"
+            :colors="preview.breakdown"
+          />
+          <p
+            v-if="preview.breakdown.length === 0"
+            class="text-sm text-zinc-500"
+          >
+            {{ preview.contentType === "palette" ? "This palette has no colors yet." : "This combination has no colors yet." }}
+          </p>
+        </div>
+        <div
+          v-else
+          class="relative mx-5 overflow-hidden rounded-xl"
+          :class="specHex(preview.specs) ? 'h-16' : preview.specs?.length ? 'h-48 bg-zinc-100' : 'min-h-72 flex-1 bg-zinc-100'"
+        >
+          <span
+            v-if="specHex(preview.specs)"
+            class="block h-full w-full"
+            :style="{ backgroundColor: specHex(preview.specs) }"
+          />
           <img
-            v-else-if="isImage(preview.contentType)"
+            v-else-if="isImage(preview.contentType, preview.name)"
             class="h-full max-h-[65vh] w-full object-contain"
             :src="preview.src"
             :alt="preview.title"
@@ -1336,6 +1892,11 @@ function bindChrome(): void {
           <PdfPreview
             v-else-if="isPdfFile(preview.contentType, preview.name)"
             :src="preview.src"
+          />
+          <span
+            v-else-if="preview.swatch"
+            class="block h-full min-h-48 w-full"
+            :style="{ backgroundColor: preview.swatch }"
           />
           <FileKindMark
             v-else
@@ -1362,14 +1923,65 @@ function bindChrome(): void {
             </button>
           </li>
         </ul>
-        <div class="flex justify-end px-5 py-4">
+        <ul
+          v-if="preview.parts?.length"
+          class="mx-5 mt-4 space-y-1"
+        >
+          <li
+            v-for="part in preview.parts"
+            :key="part.href"
+            class="flex items-center justify-between gap-2 text-sm"
+          >
+            <span class="min-w-0 truncate">{{ part.label }}</span>
+            <button
+              class="btn-download"
+              type="button"
+              @click="part.external ? openExternal(part.href) : beginDownload([{ extension: fileExtension(part.name), href: part.href, name: part.name }])"
+            >
+              {{ part.external ? "Open link" : downloadExtensionLabel(part.name) }}
+            </button>
+            <button
+              v-if="part.external"
+              class="rounded-md px-2 py-1 text-xs text-zinc-500 hover:bg-zinc-100"
+              type="button"
+              @click="copyEmbed(part.href)"
+            >
+              {{ copiedKey === "embed-" + part.href ? "Copied" : "Copy code" }}
+            </button>
+          </li>
+        </ul>
+        <div
+          v-if="preview.embed"
+          class="px-5 pt-4"
+        >
+          <p class="break-all rounded-lg bg-zinc-100 px-3 py-2 font-mono text-xs">
+            {{ preview.embed }}
+          </p>
+        </div>
+        <div class="flex flex-wrap justify-end gap-2 px-5 py-4">
           <button
-            v-if="preview.contentType !== 'combination'"
-            class="rounded-full bg-pea px-4 py-2 text-sm font-bold tracking-tight text-squid"
+            v-if="preview.embed"
+            class="btn-download"
+            type="button"
+            @click="copyColor('embed-preview', preview.embed)"
+          >
+            {{ copiedKey === "embed-preview" ? "Copied" : "Copy code" }}
+          </button>
+          <button
+            v-else-if="preview.href && preview.contentType !== 'combination'"
+            class="btn-download"
             type="button"
             @click="downloadCurrent"
           >
             Download
+          </button>
+          <button
+            v-if="preview.breakdown?.length"
+            class="btn-download"
+            type="button"
+            @click="downloadPreviewSheet"
+          >
+            Download colors
           </button>
         </div>
       </div>

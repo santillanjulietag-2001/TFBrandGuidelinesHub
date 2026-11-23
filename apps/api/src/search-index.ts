@@ -39,6 +39,7 @@ type IndexedAsset = {
   tags: string[];
   colors: { label: string; value: string }[];
   fonts: { style: string; file: { originalName: string } | null }[];
+  downloads?: { name: string; file: { originalName: string } | null }[];
   file: { originalName: string } | null;
   palette: { role: "group"; memberIds: string[] } | { role: "member"; groupId: string } | null;
   link: string | null;
@@ -121,7 +122,7 @@ export async function searchIndex(db: AppDatabase, audience: "public" | "admin")
       text: clip(assetText(asset)),
       categoryId: asset.categoryId,
       sectionId: null,
-      assetId: asset.palette?.role === "member" ? asset.palette.groupId : asset.id,
+      assetId: asset.id,
       paletteId,
       status: asset.status,
       createdAt: asset.createdAt instanceof Date ? asset.createdAt.toISOString() : asset.createdAt ? String(asset.createdAt) : undefined,
@@ -171,6 +172,7 @@ function assetText(asset: IndexedAsset): string {
       ...asset.tags,
       ...asset.colors.flatMap((color) => [color.label, color.value]),
       ...asset.fonts.flatMap((font) => [font.style, font.file?.originalName ?? ""]),
+      ...(asset.downloads ?? []).flatMap((item) => [item.name, item.file?.originalName ?? ""]),
       asset.combination?.label ?? "",
       asset.combination?.note ?? "",
     ].join(" "),

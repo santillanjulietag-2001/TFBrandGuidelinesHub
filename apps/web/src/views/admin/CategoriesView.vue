@@ -49,6 +49,9 @@ async function move(group: LibraryCategory[], index: number, direction: -1 | 1):
 }
 
 async function remove(category: LibraryCategory): Promise<void> {
+  if (!window.confirm('Delete "' + category.name + '"? This cannot be undone.')) {
+    return;
+  }
   await library.remove(category.id);
 }
 

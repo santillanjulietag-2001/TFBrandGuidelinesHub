@@ -1,12 +1,25 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createSqliteDatabase, ensureAdmin, ensureBrandTeam, runMigrations, seedSampleBrand } from "@tfhub/db";
+import { embedStylesheetHref } from "@tfhub/shared";
+import { readStoredZip } from "./archive.ts";
 import { buildApp } from "./app.ts";
 import { hashPassword } from "./auth/passwords.ts";
 import { createFileStorage } from "./storage/create-file-storage.ts";
+
+test("a font embed code becomes the stylesheet address", () => {
+  assert.equal(
+    embedStylesheetHref('<link rel="stylesheet" href="https://use.typekit.net/ncj1qpv.css">'),
+    "https://use.typekit.net/ncj1qpv.css",
+  );
+  assert.equal(embedStylesheetHref("https://use.typekit.net/ncj1qpv.css"), "https://use.typekit.net/ncj1qpv.css");
+  assert.equal(embedStylesheetHref('@import url("https://use.typekit.net/ncj1qpv.css");'), "https://use.typekit.net/ncj1qpv.css");
+  assert.equal(embedStylesheetHref("javascript:alert(1)"), null);
+});
 
 test("an admin can sign in, reorder categories, and create an asset", async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tfhub-admin-"));
@@ -301,6 +314,136 @@ test("an admin can sign in, reorder categories, and create an asset", async () =
     });
     assert.equal(notTtf.statusCode, 400);
 
+    const fontArchive = await app.inject({
+      method: "GET",
+      url: "/api/admin/assets/" + typed.json().id + "/archive",
+      headers: { cookie: session },
+    });
+    assert.equal(fontArchive.statusCode, 200);
+    assert.equal(fontArchive.headers["content-type"], "application/zip");
+    assert.deepEqual(readStoredZip(fontArchive.rawPayload).map((entry) => entry.name), ["SampleSans-Regular.ttf"]);
+
+    const pack = await app.inject({
+      method: "POST",
+      url: "/api/admin/assets",
+      headers: { cookie: session },
+      payload: {
+        name: "Valizas",
+        status: "published",
+        pack: true,
+        downloads: [
+          { id: "regular-otf", name: "Regular" },
+          { id: "black-otf", name: "Black" },
+        ],
+      },
+    });
+    assert.equal(pack.statusCode, 201);
+    assert.equal(pack.json().pack, true);
+    assert.equal(pack.json().downloads[0].name, "Regular");
+    assert.equal(pack.json().downloads[0].file, null);
+
+    const regular = await app.inject({
+      method: "POST",
+      url: "/api/admin/assets/" + pack.json().id + "/downloads/regular-otf/file",
+      headers: { cookie: session, "content-type": "multipart/form-data; boundary=tfhub" },
+      payload: Buffer.from(
+        "--tfhub\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Valizas-Regular.otf\"\r\nContent-Type: font/otf\r\n\r\notf-regular\r\n--tfhub--\r\n",
+      ),
+    });
+    assert.equal(regular.statusCode, 200);
+    assert.equal(regular.json().downloads[0].file.originalName, "Valizas-Regular.otf");
+    const black = await app.inject({
+      method: "POST",
+      url: "/api/admin/assets/" + pack.json().id + "/downloads/black-otf/file",
+      headers: { cookie: session, "content-type": "multipart/form-data; boundary=tfhub" },
+      payload: Buffer.from(
+        "--tfhub\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Valizas-Black.otf\"\r\nContent-Type: font/otf\r\n\r\notf-black\r\n--tfhub--\r\n",
+      ),
+    });
+    assert.equal(black.statusCode, 200);
+
+    const cover = await app.inject({
+      method: "POST",
+      url: "/api/admin/assets/" + pack.json().id + "/file",
+      headers: { cookie: session, "content-type": "multipart/form-data; boundary=tfhub" },
+      payload: Buffer.from(
+        "--tfhub\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Valizas-weights.png\"\r\nContent-Type: image/png\r\n\r\ncover-png\r\n--tfhub--\r\n",
+      ),
+    });
+    assert.equal(cover.statusCode, 200);
+    assert.equal(cover.json().file.originalName, "Valizas-weights.png");
+    assert.equal(cover.json().downloads.length, 2);
+
+    const archive = await app.inject({
+      method: "GET",
+      url: "/api/library/assets/" + pack.json().id + "/archive",
+    });
+    assert.equal(archive.statusCode, 200);
+    assert.equal(archive.headers["content-disposition"], "attachment; filename=\"Valizas.zip\"");
+    const packed = readStoredZip(archive.rawPayload);
+    assert.deepEqual(packed.map((entry) => entry.name), ["Valizas-Regular.otf", "Valizas-Black.otf"]);
+    assert.equal(new TextDecoder().decode(packed[0]?.bytes), "otf-regular");
+    assert.equal(packed.some((entry) => entry.name.endsWith(".png")), false);
+
+    const oneFile = await app.inject({
+      method: "GET",
+      url: "/api/library/assets/" + pack.json().id + "/downloads/black-otf/file",
+    });
+    assert.equal(oneFile.statusCode, 200);
+    assert.equal(oneFile.body, "otf-black");
+
+    const embedded = await app.inject({
+      method: "PATCH",
+      url: "/api/admin/assets/" + pack.json().id,
+      headers: { cookie: session },
+      payload: {
+        name: "Valizas",
+        pack: true,
+        downloads: [
+          { id: "regular-otf", name: "Regular" },
+          { id: "black-otf", name: "Black" },
+          { id: "web-font", name: "Adobe Fonts", href: '<link rel="stylesheet" href="https://use.typekit.net/ncj1qpv.css">' },
+        ],
+      },
+    });
+    assert.equal(embedded.statusCode, 200);
+    const webFont = embedded.json().downloads.find((item: { id: string }) => item.id === "web-font");
+    assert.equal(webFont.href, "https://use.typekit.net/ncj1qpv.css");
+    assert.equal(webFont.file, null);
+    assert.equal(embedded.json().downloads[0].file.originalName, "Valizas-Regular.otf");
+
+    const trimmed = await app.inject({
+      method: "PATCH",
+      url: "/api/admin/assets/" + pack.json().id,
+      headers: { cookie: session },
+      payload: {
+        name: "Valizas",
+        pack: true,
+        downloads: [{ id: "regular-otf", name: "Regular" }],
+      },
+    });
+    assert.equal(trimmed.statusCode, 200);
+    assert.equal(trimmed.json().downloads.length, 1);
+    const missingDownload = await app.inject({
+      method: "GET",
+      url: "/api/library/assets/" + pack.json().id + "/downloads/black-otf/file",
+    });
+    assert.equal(missingDownload.statusCode, 404);
+
+    const single = await app.inject({
+      method: "GET",
+      url: "/api/admin/assets/" + assetId + "/archive",
+      headers: { cookie: session },
+    });
+    assert.equal(single.statusCode, 404);
+
+    const removedPack = await app.inject({
+      method: "DELETE",
+      url: "/api/admin/assets/" + pack.json().id,
+      headers: { cookie: session },
+    });
+    assert.equal(removedPack.statusCode, 204);
+
     const removedFont = await app.inject({
       method: "DELETE",
       url: "/api/admin/assets/" + typed.json().id,
@@ -438,6 +581,61 @@ test("a palette file splits into one asset per color and stays one group", async
     assert.equal(patched.json().palette.role, "member");
     assert.equal(patched.json().colors.find((color: { label: string }) => color.label === "CMYK").value, "90, 10, 50, 40");
 
+    const withRal = await app.inject({
+      method: "PUT",
+      url: "/api/admin/categories/" + color.id + "/page",
+      headers: { cookie: session },
+      payload: {
+        intro: "",
+        sections: [{
+          id: "swatches",
+          title: "Swatches",
+          kind: "files",
+          body: "",
+          images: [],
+          files: [{
+            id: "pea-file",
+            assetId: colorId,
+            originalName: "Pea.png",
+            contentType: "image/png",
+            sizeBytes: 8,
+            colors: [
+              { label: "HEX", value: "#00665E" },
+              { label: "RAL", value: "RAL 6026" },
+            ],
+          }],
+          combinations: [],
+        }],
+      },
+    });
+    assert.equal(withRal.statusCode, 200);
+    const ralAsset = await app.inject({
+      method: "GET",
+      url: "/api/admin/assets/" + colorId,
+      headers: { cookie: session },
+    });
+    const ralColors = ralAsset.json().colors as { label: string; value: string }[];
+    assert.equal(ralColors.find((item) => item.label === "RAL")?.value, "RAL 6026");
+    assert.equal(ralColors.find((item) => item.label === "Pantone")?.value, "3292 C");
+    assert.equal(ralColors.find((item) => item.label === "CMYK")?.value, "90, 10, 50, 40");
+
+    const cover = await app.inject({
+      method: "POST",
+      url: "/api/admin/categories/" + color.id + "/cover",
+      headers: { cookie: session },
+      payload: { assetId: body.palette.id },
+    });
+    assert.equal(cover.statusCode, 200);
+    assert.equal(cover.json().cover, "palette");
+    const folders = await app.inject({ method: "GET", url: "/api/admin/categories", headers: { cookie: session } });
+    const colorFolder = (folders.json() as { id: string; cover: string; coverAssetId: string }[]).find((item) => item.id === color.id);
+    assert.equal(colorFolder?.cover, "palette");
+    assert.equal(colorFolder?.coverAssetId, body.palette.id);
+    const library = await app.inject({ method: "GET", url: "/api/library" });
+    const publicColor = (library.json().categories as { id: string; cover: string; coverAssetId: string }[]).find((item) => item.id === color.id);
+    assert.equal(publicColor?.cover, "palette");
+    assert.equal(publicColor?.coverAssetId, body.palette.id);
+
     const removed = await app.inject({
       method: "DELETE",
       url: "/api/admin/assets/" + body.palette.id,
@@ -525,7 +723,7 @@ test("a palette file splits into one asset per color and stays one group", async
     const match = (outlines.json() as { categoryId: string; sections: { id: string; title: string }[] }[]).find(
       (item) => item.categoryId === outlineId,
     );
-    assert.deepEqual(match?.sections, [{ id: "concept", title: "Concept" }]);
+    assert.deepEqual(match?.sections, [{ id: "concept", title: "Concept", assetIds: [] }]);
   } finally {
     await app.close();
     sqlite.close();
@@ -725,6 +923,396 @@ test("brand teammates can be chosen as the asset creator", async () => {
     });
     assert.equal(uploaded.statusCode, 201);
     assert.equal(uploaded.json().creator, julieta?.id);
+  } finally {
+    await app.close();
+    sqlite.close();
+  }
+});
+
+test("clearing a page deletes its assets from the hub and they can be restored", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tfhub-deleted-"));
+  const databasePath = path.join(directory, "hub.sqlite");
+  runMigrations(databasePath, path.resolve(import.meta.dirname, "../../../packages/db/migrations"));
+  const { db, sqlite } = createSqliteDatabase(databasePath);
+  await seedSampleBrand(db);
+  await ensureAdmin(db, {
+    email: "admin@example.com",
+    name: "Admin",
+    passwordHash: await hashPassword("sample-password"),
+  });
+  const app = buildApp({
+    sqlite,
+    db,
+    storage: createFileStorage("local", path.join(directory, "storage")),
+    webOrigin: "http://127.0.0.1:5173",
+    cookieSecure: false,
+  });
+
+  try {
+    const locked = await app.inject({ method: "GET", url: "/api/admin/deleted-assets" });
+    assert.equal(locked.statusCode, 401);
+    const login = await app.inject({
+      method: "POST",
+      url: "/api/admin/session",
+      payload: { email: "admin@example.com", password: "sample-password" },
+    });
+    const setCookie = login.headers["set-cookie"];
+    const session = ((Array.isArray(setCookie) ? setCookie[0] : setCookie) ?? "").split(";")[0] ?? "";
+    const categories = await app.inject({
+      method: "GET",
+      url: "/api/admin/categories",
+      headers: { cookie: session },
+    });
+    const logos = (categories.json() as { id: string; name: string }[]).find((category) => category.name === "Logos");
+    const color = (categories.json() as { id: string; name: string }[]).find((category) => category.name === "Color");
+    assert.ok(logos);
+    assert.ok(color);
+    const harbor = await app.inject({
+      method: "POST",
+      url: "/api/admin/assets",
+      headers: { cookie: session },
+      payload: { name: "Harbor mark", categoryId: logos.id, status: "published" },
+    });
+    assert.equal(harbor.statusCode, 201);
+    const mint = await app.inject({
+      method: "POST",
+      url: "/api/admin/assets",
+      headers: { cookie: session },
+      payload: { name: "Mint swatch", categoryId: color.id, status: "published" },
+    });
+    assert.equal(mint.statusCode, 201);
+    const shelf = await app.inject({
+      method: "POST",
+      url: "/api/admin/assets",
+      headers: { cookie: session },
+      payload: { name: "Shelf mark", categoryId: logos.id, status: "published" },
+    });
+    assert.equal(shelf.statusCode, 201);
+    const harborId = harbor.json().id as string;
+    const mintId = mint.json().id as string;
+    const shelfId = shelf.json().id as string;
+    const file = (id: string, assetId: string, name: string) => ({
+      id,
+      assetId,
+      originalName: name,
+      contentType: "image/png",
+      sizeBytes: 4,
+    });
+    assert.equal((await app.inject({
+      method: "PUT",
+      url: "/api/admin/categories/" + logos.id + "/page",
+      headers: { cookie: session },
+      payload: {
+        intro: "The hero colour is Pea.",
+        sections: [{
+          id: "files",
+          title: "Pairs",
+          kind: "files",
+          body: "Use the Harbor mark.",
+          images: [],
+          files: [file("mark", harborId, "Harbor mark.png")],
+          combinations: [{ id: "primary", label: "Primary", note: "Mint on Pea.", colorIds: ["Pea"] }],
+        }],
+      },
+    })).statusCode, 200);
+    assert.equal((await app.inject({
+      method: "PUT",
+      url: "/api/admin/categories/" + color.id + "/page",
+      headers: { cookie: session },
+      payload: {
+        intro: "Keep the colour note.",
+        sections: [{
+          id: "swatches",
+          title: "Swatches",
+          kind: "files",
+          body: "",
+          images: [],
+          files: [file("shared", harborId, "Harbor mark.png"), file("local", mintId, "Mint.png")],
+          combinations: [],
+        }],
+      },
+    })).statusCode, 200);
+
+    const cleared = await app.inject({
+      method: "DELETE",
+      url: "/api/admin/categories/" + logos.id + "/page",
+      headers: { cookie: session },
+    });
+    assert.equal(cleared.statusCode, 204);
+    const logosPage = await app.inject({
+      method: "GET",
+      url: "/api/admin/categories/" + logos.id + "/page",
+      headers: { cookie: session },
+    });
+    assert.deepEqual(logosPage.json().document, { intro: "", sections: [] });
+    assert.equal((await app.inject({
+      method: "GET",
+      url: "/api/admin/assets/" + harborId,
+      headers: { cookie: session },
+    })).statusCode, 404);
+    assert.equal((await app.inject({
+      method: "GET",
+      url: "/api/admin/assets/" + shelfId,
+      headers: { cookie: session },
+    })).statusCode, 404);
+    assert.equal((await app.inject({
+      method: "GET",
+      url: "/api/admin/assets/" + mintId,
+      headers: { cookie: session },
+    })).statusCode, 200);
+    const colorPage = await app.inject({
+      method: "GET",
+      url: "/api/admin/categories/" + color.id + "/page",
+      headers: { cookie: session },
+    });
+    const colorFiles = colorPage.json().document.sections[0].files as { assetId: string }[];
+    assert.deepEqual(colorFiles.map((item) => item.assetId), [mintId]);
+    assert.equal(colorPage.json().document.intro, "Keep the colour note.");
+
+    const deleted = await app.inject({
+      method: "GET",
+      url: "/api/admin/deleted-assets",
+      headers: { cookie: session },
+    });
+    assert.equal(deleted.statusCode, 200);
+    const names = (deleted.json() as { id: string; name: string }[]).map((item) => item.name);
+    assert.equal(names.includes("Harbor mark"), true);
+    assert.equal(names.includes("Shelf mark"), true);
+    assert.equal(names.some((name) => name.includes("Primary")), true);
+    assert.equal(names.includes("Mint swatch"), false);
+
+    const restored = await app.inject({
+      method: "POST",
+      url: "/api/admin/deleted-assets/" + harborId + "/restore",
+      headers: { cookie: session },
+    });
+    assert.equal(restored.statusCode, 200);
+    assert.equal(restored.json().name, "Harbor mark");
+    assert.equal((await app.inject({
+      method: "GET",
+      url: "/api/admin/assets/" + harborId,
+      headers: { cookie: session },
+    })).statusCode, 200);
+    const after = (await app.inject({
+      method: "GET",
+      url: "/api/admin/deleted-assets",
+      headers: { cookie: session },
+    })).json() as { name: string }[];
+    assert.equal(after.some((item) => item.name === "Harbor mark"), false);
+  } finally {
+    await app.close();
+    sqlite.close();
+  }
+});
+
+test("a file added on a page becomes an asset of that folder", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tfhub-page-asset-"));
+  const databasePath = path.join(directory, "hub.sqlite");
+  runMigrations(databasePath, path.resolve(import.meta.dirname, "../../../packages/db/migrations"));
+  const { db, sqlite } = createSqliteDatabase(databasePath);
+  await seedSampleBrand(db);
+  await ensureAdmin(db, {
+    email: "admin@example.com",
+    name: "Admin",
+    passwordHash: await hashPassword("sample-password"),
+  });
+  const storage = createFileStorage("local", path.join(directory, "storage"));
+  const stored = await storage.put({
+    key: "pages/" + randomUUID(),
+    body: Buffer.from("logo-bytes"),
+    contentType: "image/png",
+  });
+  const app = buildApp({
+    sqlite,
+    db,
+    storage,
+    webOrigin: "http://127.0.0.1:5173",
+    cookieSecure: false,
+  });
+
+  try {
+    const login = await app.inject({
+      method: "POST",
+      url: "/api/admin/session",
+      payload: { email: "admin@example.com", password: "sample-password" },
+    });
+    const setCookie = login.headers["set-cookie"];
+    const session = ((Array.isArray(setCookie) ? setCookie[0] : setCookie) ?? "").split(";")[0] ?? "";
+    const categories = await app.inject({
+      method: "GET",
+      url: "/api/admin/categories",
+      headers: { cookie: session },
+    });
+    const logos = (categories.json() as { id: string; name: string }[]).find((category) => category.name === "Logos");
+    assert.ok(logos);
+    const payload = {
+      intro: "",
+      sections: [{
+        id: "files",
+        title: "Marks",
+        kind: "files",
+        body: "",
+        images: [],
+        files: [{
+          id: "mark",
+          storageKey: stored.key,
+          originalName: "Mark.png",
+          contentType: "image/png",
+          sizeBytes: stored.size,
+        }],
+        combinations: [],
+      }],
+    };
+    const saved = await app.inject({
+      method: "PUT",
+      url: "/api/admin/categories/" + logos.id + "/page",
+      headers: { cookie: session },
+      payload,
+    });
+    assert.equal(saved.statusCode, 200);
+    const linked = saved.json().document.sections[0].files[0] as { assetId?: string; storageKey?: string };
+    assert.equal(typeof linked.assetId, "string");
+    assert.equal(linked.storageKey, undefined);
+    const listed = await app.inject({
+      method: "GET",
+      url: "/api/admin/assets",
+      headers: { cookie: session },
+    });
+    const marks = (listed.json() as { id: string; name: string; categoryId: string | null; status: string }[])
+      .filter((asset) => asset.name === "Mark");
+    assert.equal(marks.length, 1);
+    assert.equal(marks[0]?.categoryId, logos.id);
+    assert.equal(marks[0]?.status, "published");
+    assert.equal(marks[0]?.id, linked.assetId);
+
+    const again = await app.inject({
+      method: "PUT",
+      url: "/api/admin/categories/" + logos.id + "/page",
+      headers: { cookie: session },
+      payload,
+    });
+    assert.equal(again.statusCode, 200);
+    assert.equal(again.json().document.sections[0].files[0].assetId, linked.assetId);
+    const relisted = await app.inject({
+      method: "GET",
+      url: "/api/admin/assets",
+      headers: { cookie: session },
+    });
+    assert.equal((relisted.json() as { name: string }[]).filter((asset) => asset.name === "Mark").length, 1);
+  } finally {
+    await app.close();
+    sqlite.close();
+  }
+});
+
+test("duplicating a pack keeps the cover and its files, and leaves the original", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tfhub-duplicate-"));
+  const databasePath = path.join(directory, "hub.sqlite");
+  runMigrations(databasePath, path.resolve(import.meta.dirname, "../../../packages/db/migrations"));
+  const { db, sqlite } = createSqliteDatabase(databasePath);
+  await seedSampleBrand(db);
+  await ensureAdmin(db, {
+    email: "admin@example.com",
+    name: "Admin",
+    passwordHash: await hashPassword("sample-password"),
+  });
+  const app = buildApp({
+    sqlite,
+    db,
+    storage: createFileStorage("local", path.join(directory, "storage")),
+    webOrigin: "http://127.0.0.1:5173",
+    cookieSecure: false,
+  });
+
+  try {
+    const login = await app.inject({
+      method: "POST",
+      url: "/api/admin/session",
+      payload: { email: "admin@example.com", password: "sample-password" },
+    });
+    const setCookie = login.headers["set-cookie"];
+    const session = ((Array.isArray(setCookie) ? setCookie[0] : setCookie) ?? "").split(";")[0] ?? "";
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/admin/assets",
+      headers: { cookie: session },
+      payload: {
+        name: "Valizas",
+        status: "published",
+        pack: true,
+        downloads: [{ id: "regular-otf", name: "Regular" }],
+      },
+    });
+    assert.equal(created.statusCode, 201);
+    const sourceId = created.json().id as string;
+    const cover = await app.inject({
+      method: "POST",
+      url: "/api/admin/assets/" + sourceId + "/file",
+      headers: { cookie: session, "content-type": "multipart/form-data; boundary=tfhub" },
+      payload: Buffer.from(
+        "--tfhub\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Valizas-weights.png\"\r\nContent-Type: image/png\r\n\r\ncover-png\r\n--tfhub--\r\n",
+      ),
+    });
+    assert.equal(cover.statusCode, 200);
+    const regular = await app.inject({
+      method: "POST",
+      url: "/api/admin/assets/" + sourceId + "/downloads/regular-otf/file",
+      headers: { cookie: session, "content-type": "multipart/form-data; boundary=tfhub" },
+      payload: Buffer.from(
+        "--tfhub\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Valizas-Regular.otf\"\r\nContent-Type: font/otf\r\n\r\notf-regular\r\n--tfhub--\r\n",
+      ),
+    });
+    assert.equal(regular.statusCode, 200);
+
+    const guest = await app.inject({ method: "POST", url: "/api/admin/assets/" + sourceId + "/duplicate" });
+    assert.equal(guest.statusCode, 401);
+
+    const duplicated = await app.inject({
+      method: "POST",
+      url: "/api/admin/assets/" + sourceId + "/duplicate",
+      headers: { cookie: session },
+    });
+    assert.equal(duplicated.statusCode, 201);
+    const copy = duplicated.json() as {
+      asset: { id: string; name: string; pack: boolean; file: { originalName: string } | null; downloads: { id: string; name: string; file: { originalName: string } | null }[] };
+      members: unknown[];
+    };
+    assert.equal(copy.asset.name, "Valizas copy");
+    assert.equal(copy.asset.pack, true);
+    assert.notEqual(copy.asset.id, sourceId);
+    assert.equal(copy.asset.file?.originalName, "Valizas-weights copy.png");
+    assert.equal(copy.asset.downloads.length, 1);
+    assert.equal(copy.asset.downloads[0]?.name, "Regular");
+    assert.equal(copy.asset.downloads[0]?.file?.originalName, "Valizas-Regular.otf");
+    assert.notEqual(copy.asset.downloads[0]?.id, "regular-otf");
+    assert.deepEqual(copy.members, []);
+
+    const copyCover = await app.inject({
+      method: "GET",
+      url: "/api/admin/assets/" + copy.asset.id + "/file",
+      headers: { cookie: session },
+    });
+    assert.equal(copyCover.body, "cover-png");
+    const copyFont = await app.inject({
+      method: "GET",
+      url: "/api/admin/assets/" + copy.asset.id + "/downloads/" + copy.asset.downloads[0]?.id + "/file",
+      headers: { cookie: session },
+    });
+    assert.equal(copyFont.body, "otf-regular");
+    const originalFont = await app.inject({
+      method: "GET",
+      url: "/api/admin/assets/" + sourceId + "/downloads/regular-otf/file",
+      headers: { cookie: session },
+    });
+    assert.equal(originalFont.body, "otf-regular");
+
+    const again = await app.inject({
+      method: "POST",
+      url: "/api/admin/assets/" + sourceId + "/duplicate",
+      headers: { cookie: session },
+    });
+    assert.equal(again.statusCode, 201);
+    assert.equal(again.json().asset.name, "Valizas copy 2");
   } finally {
     await app.close();
     sqlite.close();

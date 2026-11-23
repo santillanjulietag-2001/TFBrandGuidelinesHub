@@ -176,7 +176,7 @@ function choose(record: SearchRecord): void {
     });
     return;
   }
-  if (record.kind === "asset" && record.paletteId) {
+  if (record.kind === "asset" && record.paletteId && record.id === record.paletteId) {
     void router.push({ path: "/admin/palettes/" + record.paletteId });
     return;
   }

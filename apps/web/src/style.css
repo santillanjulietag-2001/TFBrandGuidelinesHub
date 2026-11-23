@@ -146,3 +146,39 @@
   color: #8a9178;
   pointer-events: none;
 }
+
+.btn-download {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: var(--color-pea);
+  color: var(--color-mint);
+  padding: 0.5rem 1.15rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.btn-download:hover:not(:disabled) {
+  background: #78f558;
+}
+
+.btn-download:focus-visible {
+  outline: 2px solid var(--color-mint);
+  outline-offset: 2px;
+}
+
+.btn-download:disabled {
+  opacity: 0.4;
+}
+
+@media (min-width: 768px) {
+  .admin-sidebar {
+    width: var(--admin-sidebar-width, 16rem);
+  }
+}

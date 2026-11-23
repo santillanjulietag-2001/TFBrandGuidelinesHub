@@ -1,8 +1,10 @@
+import { guidelinePageSchema } from "@tfhub/shared";
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { api } from "../api";
+import { duplicateSectionContent, renameSectionTitle, type SectionCopy } from "../section-copy";
 
-export type PageSectionLink = { id: string; title: string };
+export type PageSectionLink = { id: string; title: string; assetIds?: string[]; parentId?: string };
 
 export type LibraryCategory = {
   id: string;
@@ -12,6 +14,8 @@ export type LibraryCategory = {
   icon: string;
   sortOrder: number;
   visibility: "visible" | "hidden";
+  cover?: "" | "image" | "svg" | "palette";
+  coverAssetId?: string;
 };
 
 function message(caught: unknown, fallback: string): string {
@@ -49,6 +53,16 @@ export const useCategoriesStore = defineStore("categories", () => {
   const categories = ref<LibraryCategory[]>([]);
   const outlines = ref<Record<string, PageSectionLink[]>>({});
   const pageRevision = ref(0);
+  const removedSection = ref<{ categoryId: string; sectionIds: string[]; ticket: number } | null>(null);
+  let removalTicket = 0;
+  let pageBridge: {
+    categoryId: string;
+    duplicateSections: (sectionIds: string[]) => Promise<"done" | "missing" | "failed">;
+    exportSections: (sectionIds: string[]) => Promise<unknown[] | "missing" | "failed">;
+    receiveSections: (sections: unknown[], index: number) => Promise<"done" | "failed">;
+    renameSection: (sectionId: string, title: string) => Promise<"done" | "missing" | "failed">;
+  } | null = null;
+  let movingSections = false;
   const error = ref("");
   let revision = 0;
   let request: Promise<boolean> | null = null;
@@ -216,6 +230,220 @@ export const useCategoriesStore = defineStore("categories", () => {
     outlines.value = { ...outlines.value, [categoryId]: sections };
   }
 
+  async function removeSections(categoryId: string, sectionIds: string[]): Promise<boolean> {
+    const ids = new Set(sectionIds);
+    const current = outlines.value[categoryId] ?? [];
+    if (ids.size === 0 || !current.some((section) => ids.has(section.id))) {
+      return false;
+    }
+    error.value = "";
+    try {
+      const page = await api<{ document: { sections: { id: string }[] } | null }>("/api/admin/categories/" + categoryId + "/page");
+      const saved = page.document?.sections ?? [];
+      if (page.document && saved.some((section) => ids.has(section.id))) {
+        await api("/api/admin/categories/" + categoryId + "/page", {
+          method: "PUT",
+          body: JSON.stringify({
+            ...page.document,
+            sections: saved.filter((section) => !ids.has(section.id)),
+          }),
+        });
+      }
+      outlines.value = {
+        ...outlines.value,
+        [categoryId]: current.filter((section) => !ids.has(section.id)),
+      };
+      removedSection.value = { categoryId, sectionIds: [...ids], ticket: ++removalTicket };
+      return true;
+    } catch (caught) {
+      error.value = message(caught, ids.size === 1 ? "Could not remove the subcategory." : "Could not remove the subcategories.");
+      return false;
+    }
+  }
+
+  async function removeSection(categoryId: string, sectionId: string): Promise<boolean> {
+    return removeSections(categoryId, [sectionId]);
+  }
+
+  function attachPage(
+    categoryId: string,
+    bridge: {
+      duplicateSections: (sectionIds: string[]) => Promise<"done" | "missing" | "failed">;
+      exportSections: (sectionIds: string[]) => Promise<unknown[] | "missing" | "failed">;
+      receiveSections: (sections: unknown[], index: number) => Promise<"done" | "failed">;
+      renameSection: (sectionId: string, title: string) => Promise<"done" | "missing" | "failed">;
+    },
+  ): () => void {
+    pageBridge = { categoryId, ...bridge };
+    return () => {
+      if (pageBridge?.duplicateSections === bridge.duplicateSections) {
+        pageBridge = null;
+      }
+    };
+  }
+
+  function outlineLinks(sections: SectionCopy[]): PageSectionLink[] {
+    return sections.flatMap((section) => {
+      const title = section.title?.trim() ?? "";
+      if (!section.id || !title) {
+        return [];
+      }
+      const files = section.files ?? [];
+      const parentId = section.parentId?.trim() ?? "";
+      return [{
+        id: section.id,
+        title,
+        assetIds: files.flatMap((file) => (file.assetId ? [file.assetId] : [])),
+        ...(parentId ? { parentId } : {}),
+      }];
+    });
+  }
+
+  async function duplicateSavedSections(categoryId: string, sectionIds: string[]): Promise<boolean> {
+    const page = await api<{ document: { intro?: string; sections?: SectionCopy[] } | null }>("/api/admin/categories/" + categoryId + "/page");
+    const sections = page.document?.sections ?? [];
+    const ordered = sections.filter((section) => sectionIds.includes(section.id));
+    if (!page.document || ordered.length !== sectionIds.length) {
+      error.value = "Could not duplicate the subcategory.";
+      return false;
+    }
+    if (sections.length + ordered.length > 30) {
+      error.value = "This page already has 30 subcategories.";
+      return false;
+    }
+    const next = sections.map((section) => ({ ...section }));
+    for (const source of ordered) {
+      const index = next.findIndex((section) => section.id === source.id);
+      if (index < 0) {
+        error.value = "Could not duplicate the subcategory.";
+        return false;
+      }
+      next.splice(index + 1, 0, duplicateSectionContent(source));
+    }
+    const saved = await api<{ document: { sections?: SectionCopy[] } }>("/api/admin/categories/" + categoryId + "/page", {
+      method: "PUT",
+      body: JSON.stringify({ ...page.document, sections: next }),
+    });
+    outlines.value = {
+      ...outlines.value,
+      [categoryId]: outlineLinks(saved.document?.sections ?? next),
+    };
+    if (pageBridge?.categoryId === categoryId) {
+      bumpPages();
+    }
+    return true;
+  }
+
+  async function duplicateSections(categoryId: string, sectionIds: string[]): Promise<boolean> {
+    const ids = [...new Set(sectionIds)];
+    if (ids.length === 0) {
+      return false;
+    }
+    error.value = "";
+    try {
+      if (pageBridge?.categoryId === categoryId) {
+        const result = await pageBridge.duplicateSections(ids);
+        if (result === "done") {
+          return true;
+        }
+        if (result === "failed") {
+          return false;
+        }
+      }
+      return await duplicateSavedSections(categoryId, ids);
+    } catch (caught) {
+      error.value = message(caught, ids.length === 1 ? "Could not duplicate the subcategory." : "Could not duplicate the subcategories.");
+      return false;
+    }
+  }
+
+  async function moveSections(fromId: string, toId: string, sectionIds: string[], index: number): Promise<boolean> {
+    const ids = [...new Set(sectionIds)];
+    if (movingSections || !fromId || !toId || fromId === toId || ids.length === 0) {
+      return false;
+    }
+    const from = outlines.value[fromId] ?? [];
+    const to = outlines.value[toId] ?? [];
+    const moving = from.filter((section) => ids.includes(section.id));
+    if (moving.length !== ids.length) {
+      error.value = "Those subcategories are no longer on this page.";
+      return false;
+    }
+    if (to.length + moving.length > 30) {
+      error.value = "This page already has 30 subcategories.";
+      return false;
+    }
+    movingSections = true;
+    const fromSnapshot = from.map((section) => ({ ...section }));
+    const toSnapshot = to.map((section) => ({ ...section }));
+    try {
+      let sections: unknown[] | undefined;
+      if (pageBridge?.categoryId === fromId) {
+        const exported = await pageBridge.exportSections(ids);
+        if (exported === "failed") {
+          return false;
+        }
+        if (exported !== "missing") {
+          const parsed = guidelinePageSchema.safeParse({ intro: "", sections: exported });
+          if (parsed.success) {
+            const wanted = new Set(ids);
+            sections = parsed.data.sections.filter((section) => wanted.has(section.id));
+          }
+        }
+      }
+      const movingIds = new Set(ids);
+      const carried = moving.map((section) => withoutParent(section, movingIds.has(section.parentId ?? "")));
+      const nextTo = toSnapshot.filter((section) => !ids.includes(section.id));
+      nextTo.splice(Math.max(0, Math.min(index, nextTo.length)), 0, ...carried);
+      outlines.value = {
+        ...outlines.value,
+        [fromId]: fromSnapshot
+          .filter((section) => !ids.includes(section.id))
+          .map((section) => withoutParent(section, !movingIds.has(section.parentId ?? ""))),
+        [toId]: nextTo,
+      };
+      error.value = "";
+      const saved = await api<{
+        from: { sections: PageSectionLink[] };
+        to: { sections: PageSectionLink[] };
+        moved: unknown[];
+      }>("/api/admin/categories/" + fromId + "/sections/move", {
+        method: "POST",
+        body: JSON.stringify({
+          toCategoryId: toId,
+          sectionIds: ids,
+          index,
+          ...(sections && sections.length > 0 ? { sections } : {}),
+        }),
+      });
+      outlines.value = {
+        ...outlines.value,
+        [fromId]: saved.from.sections,
+        [toId]: saved.to.sections,
+      };
+      if (pageBridge?.categoryId === fromId) {
+        removedSection.value = { categoryId: fromId, sectionIds: ids, ticket: ++removalTicket };
+      }
+      if (pageBridge?.categoryId === toId) {
+        const received = await pageBridge.receiveSections(saved.moved, index);
+        if (received === "failed") {
+          bumpPages();
+        }
+      }
+      return true;
+    } catch (caught) {
+      outlines.value = {
+        ...outlines.value,
+        [fromId]: fromSnapshot,
+        [toId]: toSnapshot,
+      };
+      error.value = message(caught, ids.length === 1 ? "Could not move the subcategory." : "Could not move the subcategories.");
+      return false;
+    } finally {
+      movingSections = false;
+    }
+  }
+
   async function reorderSections(categoryId: string, orderedIds: string[]): Promise<boolean> {
     const current = outlines.value[categoryId] ?? [];
     const snapshot = current.map((section) => ({ ...section }));
@@ -251,6 +479,107 @@ export const useCategoriesStore = defineStore("categories", () => {
     }
   }
 
+  async function arrangeSections(categoryId: string, placed: PageSectionLink[]): Promise<boolean> {
+    const current = outlines.value[categoryId] ?? [];
+    const snapshot = current.map((section) => ({ ...section }));
+    const known = new Set(current.map((section) => section.id));
+    if (placed.length !== current.length || placed.some((section) => !known.has(section.id))) {
+      return false;
+    }
+    const byId = new Map(current.map((section) => [section.id, section]));
+    const next = placed.flatMap((section) => {
+      const existing = byId.get(section.id);
+      const parentId = section.parentId?.trim() ?? "";
+      return existing ? [withoutParent({ ...existing, ...(parentId ? { parentId } : {}) }, Boolean(parentId))] : [];
+    });
+    if (next.length !== current.length) {
+      return false;
+    }
+    outlines.value = { ...outlines.value, [categoryId]: next };
+    try {
+      const page = await api<{ document: { sections: { id: string; parentId?: string }[] } | null }>("/api/admin/categories/" + categoryId + "/page");
+      const saved = page.document?.sections ?? [];
+      const savedById = new Map(saved.map((section) => [section.id, section]));
+      const sections = next.flatMap((link) => {
+        const section = savedById.get(link.id);
+        if (!section) {
+          return [];
+        }
+        const copy = { ...section, ...(link.parentId ? { parentId: link.parentId } : {}) };
+        if (!link.parentId) {
+          delete copy.parentId;
+        }
+        return [copy];
+      });
+      if (!page.document || sections.length !== saved.length) {
+        outlines.value = { ...outlines.value, [categoryId]: snapshot };
+        return false;
+      }
+      await api("/api/admin/categories/" + categoryId + "/page", {
+        method: "PUT",
+        body: JSON.stringify({ ...page.document, sections }),
+      });
+      return true;
+    } catch (caught) {
+      outlines.value = { ...outlines.value, [categoryId]: snapshot };
+      error.value = message(caught, "Could not update the subtitles.");
+      return false;
+    }
+  }
+
+  async function renameSavedSection(categoryId: string, sectionId: string, title: string): Promise<boolean> {
+    const page = await api<{ document: { intro?: string; sections?: SectionCopy[] } | null }>("/api/admin/categories/" + categoryId + "/page");
+    const sections = page.document?.sections ?? [];
+    const index = sections.findIndex((section) => section.id === sectionId);
+    const current = sections[index];
+    if (!page.document || !current) {
+      error.value = "Could not rename the subcategory.";
+      return false;
+    }
+    const next = sections.map((section, itemIndex) => (itemIndex === index ? renameSectionTitle(section, title) : section));
+    const saved = await api<{ document: { sections?: SectionCopy[] } }>("/api/admin/categories/" + categoryId + "/page", {
+      method: "PUT",
+      body: JSON.stringify({ ...page.document, sections: next }),
+    });
+    outlines.value = {
+      ...outlines.value,
+      [categoryId]: outlineLinks(saved.document?.sections ?? next),
+    };
+    return true;
+  }
+
+  async function renameSection(categoryId: string, sectionId: string, title: string): Promise<boolean> {
+    const nextTitle = title.trim().slice(0, 120);
+    const current = (outlines.value[categoryId] ?? []).find((section) => section.id === sectionId);
+    if (!nextTitle || !current) {
+      return false;
+    }
+    if (current.title === nextTitle) {
+      return true;
+    }
+    error.value = "";
+    try {
+      if (pageBridge?.categoryId === categoryId) {
+        const result = await pageBridge.renameSection(sectionId, nextTitle);
+        if (result === "done") {
+          return true;
+        }
+        if (result === "failed") {
+          error.value = "Could not rename the subcategory.";
+          return false;
+        }
+      }
+      const renamed = await renameSavedSection(categoryId, sectionId, nextTitle);
+      if (renamed && pageBridge?.categoryId === categoryId) {
+        bumpPages();
+      }
+      return renamed;
+    } catch (caught) {
+      error.value = message(caught, "Could not rename the subcategory.");
+      return false;
+    }
+  }
+
   async function remove(id: string): Promise<boolean> {
     error.value = "";
     try {
@@ -262,6 +591,18 @@ export const useCategoriesStore = defineStore("categories", () => {
     return refresh();
   }
 
+  function withoutParent(section: PageSectionLink, keepParent: boolean): PageSectionLink {
+    if (keepParent && section.parentId) {
+      return section;
+    }
+    if (!section.parentId) {
+      return section;
+    }
+    const copy = { ...section };
+    delete copy.parentId;
+    return copy;
+  }
+
   function bumpPages(): void {
     pageRevision.value += 1;
   }
@@ -270,13 +611,21 @@ export const useCategoriesStore = defineStore("categories", () => {
     categories,
     outlines,
     pageRevision,
+    removedSection,
     error,
     load,
     refresh,
     loadOutlines,
     bumpPages,
     setOutline,
+    removeSection,
+    removeSections,
+    attachPage,
+    duplicateSections,
+    renameSection,
+    moveSections,
     reorderSections,
+    arrangeSections,
     create,
     rename,
     setVisibility,

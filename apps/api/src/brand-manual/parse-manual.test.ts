@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { guidelinePageSchema } from "@tfhub/shared";
+import { filesForBlock, guidelinePageSchema, layoutBlocks } from "@tfhub/shared";
 import { pagesFromManual, swatchesFromText } from "./parse-manual.ts";
 
 const manual = `
@@ -92,4 +92,95 @@ test("spanish chapter titles map onto the same pages", () => {
 
 test("a hex without a name is ignored", () => {
   assert.deepEqual(swatchesFromText("Use #112233 somewhere in a long sentence about the brand system."), []);
+});
+
+test("asset tabs are optional and keep their name on a file", () => {
+  const plain = guidelinePageSchema.safeParse({
+    intro: "",
+    sections: [{ id: "vertical", title: "Vertical Version", kind: "files", body: "" }],
+  });
+  assert.equal(plain.success, true);
+  if (plain.success) {
+    assert.deepEqual(plain.data.sections[0]?.groups, []);
+  }
+
+  const tabbed = guidelinePageSchema.safeParse({
+    intro: "",
+    sections: [{
+      id: "vertical",
+      title: "Vertical Version",
+      kind: "files",
+      body: "",
+      groups: [{ id: "print", name: " CMYK " }],
+      files: [{
+        id: "logo",
+        assetId: "asset-1",
+        originalName: "Vertical Logo.svg",
+        contentType: "image/svg+xml",
+        sizeBytes: 12,
+        groupId: "print",
+      }],
+    }],
+  });
+  assert.equal(tabbed.success, true);
+  if (tabbed.success) {
+    assert.equal(tabbed.data.sections[0]?.groups[0]?.name, "CMYK");
+    assert.equal(tabbed.data.sections[0]?.files[0]?.groupId, "print");
+  }
+
+  const blank = guidelinePageSchema.safeParse({
+    intro: "",
+    sections: [{ id: "vertical", title: "Vertical Version", groups: [{ id: "print", name: " " }] }],
+  });
+  assert.equal(blank.success, false);
+});
+
+test("asset blocks stay separate so each asset can sit anywhere in the subcategory", () => {
+  const parsed = guidelinePageSchema.safeParse({
+    intro: "",
+    sections: [{
+      id: "logos",
+      title: "Logos",
+      kind: "files",
+      files: [
+        { id: "a", assetId: "asset-a", originalName: "A.svg", contentType: "image/svg+xml", sizeBytes: 1, blockId: "block-a" },
+        { id: "b", assetId: "asset-b", originalName: "B.svg", contentType: "image/svg+xml", sizeBytes: 1, blockId: "block-b" },
+        { id: "loose", assetId: "asset-c", originalName: "C.svg", contentType: "image/svg+xml", sizeBytes: 1 },
+      ],
+      blocks: [
+        { id: "title", type: "title" },
+        { id: "block-a", type: "assets" },
+        { id: "note", type: "text", body: "Between the assets" },
+        { id: "block-b", type: "assets" },
+      ],
+    }],
+  });
+  assert.equal(parsed.success, true);
+  if (!parsed.success) {
+    return;
+  }
+  const section = parsed.data.sections[0];
+  assert.ok(section);
+  const blocks = layoutBlocks(section);
+  assert.deepEqual(blocks.filter((block) => block.type === "assets").map((block) => block.id), ["block-a", "block-b"]);
+  assert.deepEqual(filesForBlock(section.files, blocks, "block-a").map((file) => file.id), ["a", "loose"]);
+  assert.deepEqual(filesForBlock(section.files, blocks, "block-b").map((file) => file.id), ["b"]);
+});
+
+test("a subcategory keeps every title in the order it was arranged", () => {
+  const blocks = layoutBlocks({
+    id: "type",
+    title: "Typography System",
+    blocks: [
+      { id: "lead", type: "title", body: "   " },
+      { id: "note", type: "text", body: "Use the system." },
+      { id: "print", type: "title", body: "Print" },
+      { id: "screen", type: "title", body: "Screen" },
+    ],
+  });
+  assert.deepEqual(blocks.filter((block) => block.type === "title").map((block) => [block.id, block.body]), [
+    ["lead", "Typography System"],
+    ["print", "Print"],
+    ["screen", "Screen"],
+  ]);
 });

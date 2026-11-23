@@ -37,6 +37,7 @@ type Draft = {
   rgb: string;
   cmyk: string;
   pantone: string;
+  ral: string;
 };
 
 const route = useRoute();
@@ -68,6 +69,7 @@ function toDraft(asset: Asset): Draft {
     rgb: valueOf(asset.colors, "RGB"),
     cmyk: valueOf(asset.colors, "CMYK"),
     pantone: valueOf(asset.colors, "Pantone"),
+    ral: valueOf(asset.colors, "RAL"),
   };
 }
 
@@ -106,8 +108,9 @@ function colorRows(draft: Draft): ColorValue[] {
     { label: "RGB", value: draft.rgb.trim() },
     { label: "CMYK", value: draft.cmyk.trim() },
     { label: "Pantone", value: draft.pantone.trim() },
+    { label: "RAL", value: draft.ral.trim() },
   ].filter((row) => row.value);
-  const extras = draft.asset.colors.filter((row) => !["hex", "rgb", "cmyk", "pantone"].includes(row.label.toLowerCase()));
+  const extras = draft.asset.colors.filter((row) => !["hex", "rgb", "cmyk", "pantone", "ral"].includes(row.label.toLowerCase()));
   return [...standard, ...extras];
 }
 
@@ -189,7 +192,7 @@ async function save(): Promise<void> {
 }
 
 async function removeColor(draft: Draft): Promise<void> {
-  if (!window.confirm('Remove "' + draft.name.trim() + '" from this palette?')) {
+  if (!window.confirm('Delete "' + draft.name.trim() + '"? It leaves the library and stays in Deleted assets, where you can restore it.')) {
     return;
   }
   error.value = "";
@@ -236,7 +239,7 @@ onMounted(() => {
       @update:model-value="setCreator(palette, $event)"
     />
     <p class="mt-3 max-w-2xl text-sm leading-6 text-zinc-600">
-      These colors were split from one file. Fill in each color on its own. The palette stays one group in the library, and opening it shows every color.
+      These colors were split from one file. Each color is its own asset in the library. Fill in the values for every color here.
     </p>
     <p
       v-if="palette?.file"
@@ -343,6 +346,15 @@ onMounted(() => {
             class="mt-2 w-full rounded-xl border border-zinc-300 px-3 py-2 font-mono font-normal"
             maxlength="80"
             placeholder="3292 C"
+          >
+        </label>
+        <label class="block text-sm font-medium">
+          RAL
+          <input
+            v-model="draft.ral"
+            class="mt-2 w-full rounded-xl border border-zinc-300 px-3 py-2 font-mono font-normal"
+            maxlength="80"
+            placeholder="RAL 6026"
           >
         </label>
       </div>

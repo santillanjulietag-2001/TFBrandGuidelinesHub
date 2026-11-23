@@ -74,6 +74,10 @@ export async function loadAssistantMaterial(db: AppDatabase): Promise<{
         section.body,
         ...(section.blocks ?? []).map((block) => block.body),
         ...section.combinations.map((combo) => [combo.label, combo.note].filter(Boolean).join(". ")),
+        ...section.files.flatMap((file) => {
+          const group = file.groupId ? section.groups.find((item) => item.id === file.groupId)?.name : "";
+          return group ? [file.originalName + " (" + group + ")"] : [];
+        }),
       ].join("\n"));
       for (const file of section.files) {
         const id = file.assetId ?? "file:" + file.id;
@@ -126,7 +130,7 @@ export async function loadAssistantMaterial(db: AppDatabase): Promise<{
 
   const assets = await listAssets(db, brand.id);
   for (const asset of assets) {
-    if (asset.status !== "published" || asset.tags.includes("download") || asset.palette?.role === "member") {
+    if (asset.status !== "published" || asset.tags.includes("download")) {
       continue;
     }
     if (asset.categoryId && !visible.has(asset.categoryId)) {
@@ -138,7 +142,7 @@ export async function loadAssistantMaterial(db: AppDatabase): Promise<{
     seenAssets.add(asset.id);
     library.push({
       id: asset.id,
-      name: asset.file?.originalName || asset.name,
+      name: asset.palette?.role === "member" ? asset.name : asset.file?.originalName || asset.name,
       categoryId: asset.categoryId,
       sectionId: null,
       assetId: asset.id,
@@ -193,6 +197,10 @@ export function guidelineText(document: string): string {
       section.body,
       ...(section.blocks ?? []).map((block) => block.body),
       ...section.combinations.map((combo) => [combo.label, combo.note].filter(Boolean).join(". ")),
+      ...section.files.flatMap((file) => {
+        const group = file.groupId ? section.groups.find((item) => item.id === file.groupId)?.name : "";
+        return group ? [file.originalName + " (" + group + ")"] : [];
+      }),
     ].join("\n"));
     if (title || text) {
       parts.push([title, text].filter(Boolean).join("\n"));

@@ -3,7 +3,8 @@ import { findValidSession, createAssistantSource, deleteAssistantSource, getGuid
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { hashToken, readCookie } from "../auth/passwords.ts";
-import { answerFrom } from "../assistant/answer.ts";
+import { resolveAssistant } from "../assistant/answer.ts";
+import type { AssistantCompletion } from "../assistant/model.ts";
 import { guidelineText, loadAssistantMaterial } from "../assistant/knowledge.ts";
 import { readUploadedText } from "../assistant/read-file-text.ts";
 import type { FileStorage } from "../storage/file-storage.ts";
@@ -22,6 +23,7 @@ const pageSchema = z.object({
 type AssistantOptions = {
   db: AppDatabase;
   storage: FileStorage;
+  complete?: AssistantCompletion;
 };
 
 export function registerAssistantRoutes(app: FastifyInstance, options: AssistantOptions): void {
@@ -177,7 +179,7 @@ export function registerAssistantRoutes(app: FastifyInstance, options: Assistant
       return reply.code(400).send({ message: "Write a question of up to 500 characters." });
     }
     const material = await loadAssistantMaterial(options.db);
-    return answerFrom(material.chunks, material.library, parsed.data.message);
+    return resolveAssistant(material.chunks, material.library, parsed.data.message, options.complete);
   });
 }
 

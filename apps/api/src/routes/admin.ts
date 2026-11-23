@@ -1,19 +1,30 @@
 import {
   attachFontFile,
+  attachDownloadFile,
   createAsset,
   createCategory,
+  categoryCoverKind,
   createColorPalette,
   createSession,
   createSubBrand,
   createUser,
   deleteAsset,
+  duplicateAsset,
   deleteCategory,
+  clearGuidelinePage,
+  listDeletedAssets,
+  restoreAsset,
   deleteSessionByHash,
   findUserByEmail,
   findValidSession,
   getAsset,
   getAssetFileRecord,
+  parseCategoryCover,
+  resolveCategoryCover,
+  writeCategoryCover,
+  liveAssetForStorageKey,
   getFontFile,
+  getDownloadFile,
   getGuidelinePage,
   getSampleBrand,
   librarySummary,
@@ -21,6 +32,7 @@ import {
   writeAppMeta,
   listAssets,
   listCategories,
+  listGuidelineDocuments,
   listGuidelineOutlines,
   listSubBrands,
   listWorkspaceMembers,
@@ -33,6 +45,8 @@ import {
   reorderCategories,
   replaceAssetFile,
   saveGuidelinePage,
+  syncPageAssetFilters,
+  syncPageFileColors,
   syncCombinationAssets,
   updateAsset,
   updateCategory,
@@ -46,17 +60,23 @@ import {
   assetRenameSchema,
   assetWriteSchema,
   normalizeAssetLink,
+  categoryCoverSchema,
   categoryUpdateSchema,
   categoryWriteSchema,
   guidelinePageSchema,
+  moveSectionsSchema,
+  sectionParentId,
+  type GuidelinePage,
   loginRequestSchema,
   registerRequestSchema,
   moveCategorySchema,
   reorderCategoriesSchema,
   subBrandWriteSchema,
 } from "@tfhub/shared";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { sendAssetArchive } from "../asset-archive.ts";
+import { movePageSections } from "../pages/move-sections.ts";
 import {
   clearSessionCookie,
   hashPassword,
@@ -67,6 +87,7 @@ import {
   verifyPassword,
 } from "../auth/passwords.ts";
 import { applyImportedPages, brandManualApplySchema } from "../brand-manual/apply-manual.ts";
+import { canPreviewFile, contentDisposition, servedContentType } from "../file-response.ts";
 import { pagesFromManual } from "../brand-manual/parse-manual.ts";
 import { ManualReadError, readManualLines } from "../brand-manual/read-manual.ts";
 import { PaletteReadError, readPalette } from "../palettes/read-palette.ts";
@@ -187,7 +208,8 @@ export function registerAdminRoutes(
     if (!user || !brand) {
       return;
     }
-    return listCategories(options.db, brand.id);
+    const rows = await listCategories(options.db, brand.id);
+    return rows.map(presentCategory);
   });
 
   app.post("/api/admin/categories", async (request, reply) => {
@@ -285,6 +307,98 @@ export function registerAdminRoutes(
     }
   });
 
+  app.get("/api/admin/categories/:id/cover", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    if (!user) {
+      return;
+    }
+    const file = await resolveCategoryCover(options.db, (request.params as { id: string }).id);
+    if (!file) {
+      return reply.code(404).send({ message: "This folder uses an automatic cover." });
+    }
+    const bytes = await options.storage.read(file.storageKey).catch(() => null);
+    if (!bytes) {
+      return reply.code(404).send({ message: "This cover image is missing." });
+    }
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("content-type", file.contentType);
+    reply.header("content-disposition", "inline");
+    return reply.send(Buffer.from(bytes));
+  });
+
+  app.post("/api/admin/categories/:id/cover", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    const categoryId = (request.params as { id: string }).id;
+    if (!user || !(await categoryExists(options.db, categoryId))) {
+      if (user) {
+        return reply.code(404).send({ message: "Folder not found." });
+      }
+      return;
+    }
+    const header = request.headers["content-type"] ?? "";
+    let next: { storageKey: string; contentType: string } | { assetId: string; contentType: string } | null = null;
+    if (header.includes("multipart/form-data")) {
+      let uploaded;
+      try {
+        uploaded = await request.file({ limits: { fileSize: 20 * 1024 * 1024 } });
+      } catch {
+        return reply.code(400).send({ message: "The image could not be read." });
+      }
+      if (!uploaded) {
+        return reply.code(400).send({ message: "Choose an image." });
+      }
+      const contentType = coverContentType(uploaded.mimetype || "");
+      if (!contentType) {
+        return reply.code(400).send({ message: "Use a PNG, JPG, GIF, WebP, or SVG image." });
+      }
+      const stored = await storeUpload(options.storage, uploaded.file, contentType, "covers/");
+      if (!stored) {
+        return reply.code(400).send({ message: "The image is empty." });
+      }
+      next = { storageKey: stored.key, contentType };
+    } else {
+      const body = categoryCoverSchema.safeParse(request.body);
+      if (!body.success) {
+        return reply.code(400).send({ message: "Choose a photo from this page or an image asset." });
+      }
+      if ("assetId" in body.data) {
+        const asset = await getAsset(options.db, body.data.assetId);
+        if (asset?.palette?.role === "group") {
+          next = { assetId: asset.id, contentType: "palette" };
+        } else {
+          const file = await getAssetFileRecord(options.db, body.data.assetId);
+          const contentType = file ? coverContentType(file.contentType) : "";
+          if (!file || !contentType) {
+            return reply.code(400).send({ message: "Choose an image asset." });
+          }
+          next = { assetId: body.data.assetId, contentType };
+        }
+      } else {
+        next = { storageKey: body.data.storageKey, contentType: body.data.contentType };
+      }
+    }
+    const saved = await writeCategoryCover(options.db, categoryId, next);
+    if (!saved) {
+      return reply.code(404).send({ message: "Folder not found." });
+    }
+    await deleteOwnedCover(options.storage, saved.previous, "storageKey" in next ? next.storageKey : undefined);
+    return { cover: categoryCoverKindFrom(next) };
+  });
+
+  app.delete("/api/admin/categories/:id/cover", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    if (!user) {
+      return;
+    }
+    const saved = await writeCategoryCover(options.db, (request.params as { id: string }).id, null);
+    if (!saved) {
+      return reply.code(404).send({ message: "Folder not found." });
+    }
+    await deleteOwnedCover(options.storage, saved.previous, undefined);
+    reply.code(204);
+    return null;
+  });
+
   app.get("/api/admin/sub-brands", async (request, reply) => {
     const user = await requireUser(request, reply, options);
     const brand = user ? await getSampleBrand(options.db) : null;
@@ -313,6 +427,7 @@ export function registerAdminRoutes(
     if (!user || !brand) {
       return;
     }
+    await publishAllPageUploads(options, user.id);
     return listAssets(options.db, brand.id);
   });
 
@@ -399,6 +514,8 @@ export function registerAdminRoutes(
         tags: body.data.tags ?? [],
         colors: body.data.colors ?? [],
         fonts: body.data.fonts ?? [],
+        pack: body.data.pack,
+        downloads: body.data.downloads,
         link: storedLink(body.data.link),
       });
     } catch (error) {
@@ -477,7 +594,7 @@ export function registerAdminRoutes(
       if (storageKey) {
         await options.storage.delete(storageKey).catch(() => undefined);
       }
-      const removed = await deleteAsset(options.db, created.palette.id);
+      const removed = await deleteAsset(options.db, created.palette.id, { purge: true });
       for (const key of removed?.storageKeys ?? []) {
         await options.storage.delete(key).catch(() => undefined);
       }
@@ -519,6 +636,8 @@ export function registerAdminRoutes(
         tags: body.data.tags ?? [],
         colors: body.data.colors,
         fonts: body.data.fonts,
+        pack: body.data.pack,
+        downloads: body.data.downloads,
         link: storedLink(body.data.link),
       });
       if (!updated) {
@@ -597,6 +716,78 @@ export function registerAdminRoutes(
     return asset;
   });
 
+  app.post("/api/admin/assets/:id/duplicate", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    if (!user) {
+      return;
+    }
+    const sourceId = (request.params as { id: string }).id;
+    const source = await getAsset(options.db, sourceId);
+    if (!source) {
+      return reply.code(404).send({ message: "Asset not found." });
+    }
+    const copied: string[] = [];
+    try {
+      const fileRecord = await getAssetFileRecord(options.db, sourceId);
+      const file = fileRecord ? await copyStoredFile(options.storage, fileRecord) : null;
+      if (file) {
+        copied.push(file.storageKey);
+      }
+      const fontFiles: Record<string, CopiedObject> = {};
+      for (const font of source.fonts) {
+        const record = await getFontFile(options.db, sourceId, font.id);
+        if (!record) {
+          continue;
+        }
+        const blob = await copyStoredFile(options.storage, record);
+        copied.push(blob.storageKey);
+        fontFiles[font.id] = blob;
+      }
+      const downloadFiles: Record<string, CopiedObject> = {};
+      for (const item of source.downloads) {
+        const record = await getDownloadFile(options.db, sourceId, item.id);
+        if (!record) {
+          continue;
+        }
+        const blob = await copyStoredFile(options.storage, record);
+        copied.push(blob.storageKey);
+        downloadFiles[item.id] = blob;
+      }
+      const memberFiles: Record<string, CopiedObject> = {};
+      if (source.palette?.role === "group") {
+        for (const memberId of source.palette.memberIds) {
+          const record = await getAssetFileRecord(options.db, memberId);
+          if (!record) {
+            continue;
+          }
+          const blob = await copyStoredFile(options.storage, record);
+          copied.push(blob.storageKey);
+          memberFiles[memberId] = blob;
+        }
+      }
+      const created = await duplicateAsset(options.db, sourceId, {
+        createdBy: user.id,
+        file,
+        fontFiles,
+        downloadFiles,
+        memberFiles,
+      });
+      if (!created) {
+        for (const key of copied) {
+          await options.storage.delete(key).catch(() => undefined);
+        }
+        return reply.code(404).send({ message: "Asset not found." });
+      }
+      reply.code(201);
+      return created;
+    } catch {
+      for (const key of copied) {
+        await options.storage.delete(key).catch(() => undefined);
+      }
+      return reply.code(400).send({ message: "Could not duplicate the asset." });
+    }
+  });
+
   app.delete("/api/admin/assets/:id", async (request, reply) => {
     const user = await requireUser(request, reply, options);
     if (!user) {
@@ -611,6 +802,30 @@ export function registerAdminRoutes(
     }
     reply.code(204);
     return null;
+  });
+
+  app.get("/api/admin/deleted-assets", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    if (!user) {
+      return;
+    }
+    const brand = await getSampleBrand(options.db);
+    if (!brand) {
+      return [];
+    }
+    return listDeletedAssets(options.db, brand.id);
+  });
+
+  app.post("/api/admin/deleted-assets/:id/restore", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    if (!user) {
+      return;
+    }
+    const restored = await restoreAsset(options.db, (request.params as { id: string }).id);
+    if (!restored) {
+      return reply.code(404).send({ message: "That deleted asset could not be restored." });
+    }
+    return restored;
   });
 
   app.post("/api/admin/assets/:id/file", async (request, reply) => {
@@ -712,11 +927,11 @@ export function registerAdminRoutes(
       return reply.code(404).send({ message: "This asset has no file yet." });
     }
     const bytes = await options.storage.read(file.storageKey);
-    const filename = safeFileName(file.originalName).replaceAll('"', "");
-    const inline = (request.query as { inline?: string }).inline === "1" && canInline(file.contentType, filename);
+    const inline = (request.query as { inline?: string }).inline === "1" && canPreviewFile(file.contentType, file.originalName);
     reply.header("x-content-type-options", "nosniff");
-    reply.header("content-type", inlineType(file.contentType, filename));
-    reply.header("content-disposition", inline ? 'inline; filename="' + filename + '"' : 'attachment; filename="' + filename + '"');
+    reply.header("cache-control", "no-store");
+    reply.header("content-type", servedContentType(file.contentType, file.originalName));
+    reply.header("content-disposition", contentDisposition(inline ? "inline" : "attachment", file.originalName));
     return reply.send(Buffer.from(bytes));
   });
 
@@ -780,11 +995,79 @@ export function registerAdminRoutes(
       return reply.code(404).send({ message: "This style has no .ttf file yet." });
     }
     const bytes = await options.storage.read(file.storageKey);
-    const filename = safeFileName(file.originalName).replaceAll('"', "");
     reply.header("x-content-type-options", "nosniff");
     reply.header("content-type", file.contentType || "font/ttf");
-    reply.header("content-disposition", 'attachment; filename="' + filename + '"');
+    reply.header("content-disposition", contentDisposition("attachment", file.originalName));
     return reply.send(Buffer.from(bytes));
+  });
+
+  app.post("/api/admin/assets/:id/downloads/:downloadId/file", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    if (!user) {
+      return;
+    }
+    const params = request.params as { id: string; downloadId: string };
+    const asset = await getAsset(options.db, params.id);
+    if (!asset) {
+      return reply.code(404).send({ message: "Asset not found." });
+    }
+    if (!asset.downloads.some((item) => item.id === params.downloadId)) {
+      return reply.code(404).send({ message: "Save this file before uploading it." });
+    }
+    let uploaded;
+    try {
+      uploaded = await request.file({ limits: { fileSize: Number.POSITIVE_INFINITY } });
+    } catch {
+      return reply.code(400).send({ message: "The file could not be read." });
+    }
+    if (!uploaded) {
+      return reply.code(400).send({ message: "Choose a file to upload." });
+    }
+    const originalName = safeFileName(uploaded.filename);
+    const contentType = uploaded.mimetype || "application/octet-stream";
+    const stored = await storeUpload(options.storage, uploaded.file, contentType, "objects/");
+    if (!stored) {
+      return reply.code(400).send({ message: "The file is empty." });
+    }
+    const attached = await attachDownloadFile(options.db, params.id, params.downloadId, {
+      storageKey: stored.key,
+      originalName,
+      contentType,
+      sizeBytes: stored.size,
+    });
+    if (!attached) {
+      await options.storage.delete(stored.key).catch(() => undefined);
+      return reply.code(404).send({ message: "Save this file before uploading it." });
+    }
+    if (attached.previousKey) {
+      await options.storage.delete(attached.previousKey).catch(() => undefined);
+    }
+    return attached.asset;
+  });
+
+  app.get("/api/admin/assets/:id/downloads/:downloadId/file", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    if (!user) {
+      return;
+    }
+    const params = request.params as { id: string; downloadId: string };
+    const file = await getDownloadFile(options.db, params.id, params.downloadId);
+    if (!file) {
+      return reply.code(404).send({ message: "This file has not been uploaded yet." });
+    }
+    const bytes = await options.storage.read(file.storageKey);
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("content-type", file.contentType || "application/octet-stream");
+    reply.header("content-disposition", contentDisposition("attachment", file.originalName));
+    return reply.send(Buffer.from(bytes));
+  });
+
+  app.get("/api/admin/assets/:id/archive", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    if (!user) {
+      return;
+    }
+    return sendAssetArchive(reply, options.db, options.storage, (request.params as { id: string }).id);
   });
 
   app.get("/api/admin/search", async (request, reply) => {
@@ -812,16 +1095,8 @@ export function registerAdminRoutes(
       }
       return;
     }
-    const page = await getGuidelinePage(options.db, categoryId);
-    if (!page) {
-      return { document: null };
-    }
-    try {
-      const document = guidelinePageSchema.safeParse(JSON.parse(page.document));
-      return { document: document.success ? document.data : null };
-    } catch {
-      return { document: null };
-    }
+    const document = await publishPageUploads(options, categoryId, user.id);
+    return { document };
   });
 
   app.put("/api/admin/categories/:id/page", async (request, reply) => {
@@ -841,13 +1116,81 @@ export function registerAdminRoutes(
     const previousKeys = previous ? imageKeys(previous.document) : [];
     const nextKeys = new Set(imageKeys(JSON.stringify(body.data)));
     await saveGuidelinePage(options.db, categoryId, JSON.stringify(body.data));
+    await syncPageFileColors(options.db, body.data);
     await syncCombinationAssets(options.db, categoryId, user.id);
-    for (const key of previousKeys) {
-      if (!nextKeys.has(key)) {
-        await options.storage.delete(key).catch(() => undefined);
-      }
+    await deleteUnusedPageKeys(options, previousKeys.filter((key) => !nextKeys.has(key)), categoryId);
+    const document = await publishPageUploads(options, categoryId, user.id);
+    return { document: document ?? body.data };
+  });
+
+  app.post("/api/admin/categories/:id/sections/move", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    const fromCategoryId = (request.params as { id: string }).id;
+    if (!user) {
+      return;
     }
-    return { document: body.data };
+    const body = moveSectionsSchema.safeParse(request.body);
+    if (!body.success) {
+      return reply.code(400).send({ message: "Save this page before moving the subcategory." });
+    }
+    const toCategoryId = body.data.toCategoryId;
+    if (fromCategoryId === toCategoryId) {
+      return reply.code(400).send({ message: "Drop the subcategory on another page." });
+    }
+    if (!(await categoryExists(options.db, fromCategoryId)) || !(await categoryExists(options.db, toCategoryId))) {
+      return reply.code(404).send({ message: "Folder not found." });
+    }
+    const sourceRow = await getGuidelinePage(options.db, fromCategoryId);
+    const destinationRow = await getGuidelinePage(options.db, toCategoryId);
+    const source = readGuidelinePage(sourceRow?.document ?? "");
+    const destination = readGuidelinePage(destinationRow?.document ?? "");
+    if (!source || !destination) {
+      return reply.code(400).send({ message: "This page could not be read." });
+    }
+    const moved = movePageSections(source, destination, body.data.sectionIds, body.data.index, body.data.sections);
+    if (!moved.ok) {
+      return reply.code(400).send({ message: moved.message });
+    }
+    const previousKeys = sourceRow ? imageKeys(sourceRow.document) : [];
+    await saveGuidelinePage(options.db, toCategoryId, JSON.stringify(moved.destination));
+    await syncPageFileColors(options.db, moved.destination);
+    await syncCombinationAssets(options.db, toCategoryId, user.id);
+    const publishedDestination = await publishPageUploads(options, toCategoryId, user.id);
+    await saveGuidelinePage(options.db, fromCategoryId, JSON.stringify(moved.source));
+    await syncPageFileColors(options.db, moved.source);
+    await syncCombinationAssets(options.db, fromCategoryId, user.id);
+    const publishedSource = await publishPageUploads(options, fromCategoryId, user.id);
+    const sourceDocument = publishedSource ?? moved.source;
+    const destinationDocument = publishedDestination ?? moved.destination;
+    const kept = new Set(imageKeys(JSON.stringify(sourceDocument)));
+    await deleteUnusedPageKeys(options, previousKeys.filter((key) => !kept.has(key)), fromCategoryId);
+    const movedIds = new Set(moved.moved.map((section) => section.id));
+    return {
+      from: { categoryId: fromCategoryId, sections: outlineOf(sourceDocument) },
+      to: { categoryId: toCategoryId, sections: outlineOf(destinationDocument) },
+      moved: destinationDocument.sections.filter((section) => movedIds.has(section.id)),
+    };
+  });
+
+  app.delete("/api/admin/categories/:id/page", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    const categoryId = (request.params as { id: string }).id;
+    if (!user || !(await categoryExists(options.db, categoryId))) {
+      if (user) {
+        return reply.code(404).send({ message: "Folder not found." });
+      }
+      return;
+    }
+    const cleared = await clearGuidelinePage(options.db, categoryId);
+    if (!cleared) {
+      return reply.code(404).send({ message: "Folder not found." });
+    }
+    await syncCombinationAssets(options.db, categoryId, user.id);
+    for (const key of cleared.storageKeys) {
+      await options.storage.delete(key).catch(() => undefined);
+    }
+    reply.code(204);
+    return null;
   });
 
   app.post("/api/admin/categories/:id/page/images", async (request, reply) => {
@@ -978,11 +1321,10 @@ export function registerAdminRoutes(
       return reply.code(404).send({ message: "File not found." });
     }
     const bytes = await options.storage.read(storageKey);
-    const filename = safeFileName(originalName).replaceAll('"', "");
-    const inline = (request.query as { inline?: string }).inline === "1" && canInline(contentType, filename);
+    const inline = (request.query as { inline?: string }).inline === "1" && canPreviewFile(contentType, originalName);
     reply.header("x-content-type-options", "nosniff");
-    reply.header("content-type", inlineType(contentType, filename));
-    reply.header("content-disposition", inline ? 'inline; filename="' + filename + '"' : 'attachment; filename="' + filename + '"');
+    reply.header("content-type", servedContentType(contentType, originalName));
+    reply.header("content-disposition", contentDisposition(inline ? "inline" : "attachment", originalName));
     return reply.send(Buffer.from(bytes));
   });
 
@@ -1045,19 +1387,55 @@ function canPreview(contentType: string): boolean {
   return contentType === "image/jpeg" || contentType === "image/png" || contentType === "image/gif" || contentType === "image/webp";
 }
 
-function canInline(contentType: string, filename = ""): boolean {
-  return canPreview(contentType) || contentType === "image/svg+xml" || isPdf(contentType, filename);
-}
-
-function isPdf(contentType: string, filename: string): boolean {
-  return contentType === "application/pdf" || filename.toLowerCase().endsWith(".pdf");
-}
-
-function inlineType(contentType: string, filename: string): string {
-  if (isPdf(contentType, filename)) {
-    return "application/pdf";
+function readGuidelinePage(document: string): GuidelinePage | null {
+  if (!document) {
+    return { intro: "", sections: [] };
   }
-  return contentType || "application/octet-stream";
+  try {
+    const parsed = guidelinePageSchema.safeParse(JSON.parse(document));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function outlineOf(document: GuidelinePage): { id: string; title: string; assetIds: string[]; parentId?: string }[] {
+  return document.sections.flatMap((section) => {
+    const title = section.title.trim() || "Untitled";
+    if (!section.id) {
+      return [];
+    }
+    const parentId = sectionParentId(document.sections, section.id);
+    return [{
+      id: section.id,
+      title,
+      assetIds: section.files.flatMap((file) => (file.assetId ? [file.assetId] : [])),
+      ...(parentId ? { parentId } : {}),
+    }];
+  });
+}
+
+async function deleteUnusedPageKeys(
+  options: { db: AppDatabase; storage: { delete(key: string): Promise<void> } },
+  keys: string[],
+  categoryId: string,
+): Promise<void> {
+  if (keys.length === 0) {
+    return;
+  }
+  const pending = new Set(keys);
+  const pages = await listGuidelineDocuments(options.db);
+  for (const page of pages) {
+    if (page.categoryId === categoryId) {
+      continue;
+    }
+    for (const key of imageKeys(page.document)) {
+      pending.delete(key);
+    }
+  }
+  for (const key of pending) {
+    await options.storage.delete(key).catch(() => undefined);
+  }
 }
 
 function imageKeys(document: string): string[] {
@@ -1075,6 +1453,146 @@ function imageKeys(document: string): string[] {
   }
 }
 
+async function publishAllPageUploads(
+  options: { db: AppDatabase; storage: { read(key: string): Promise<Uint8Array> } },
+  createdBy: string,
+): Promise<void> {
+  const pages = await listGuidelineDocuments(options.db);
+  for (const page of pages) {
+    await publishPageUploads(options, page.categoryId, createdBy).catch(() => undefined);
+  }
+}
+
+async function publishPageUploads(
+  options: { db: AppDatabase; storage: { read(key: string): Promise<Uint8Array> } },
+  categoryId: string,
+  createdBy: string,
+) {
+  const page = await getGuidelinePage(options.db, categoryId);
+  if (!page) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = guidelinePageSchema.safeParse(JSON.parse(page.document));
+  } catch {
+    return null;
+  }
+  if (!parsed.success) {
+    return null;
+  }
+  const brand = await getSampleBrand(options.db);
+  if (!brand) {
+    return null;
+  }
+  let changed = false;
+  const sections = [];
+  for (const section of parsed.data.sections) {
+    const files = [];
+    for (const file of section.files) {
+      if (!file.storageKey) {
+        files.push(file);
+        continue;
+      }
+      const assetId = await adoptUploadedFile(options, brand.id, categoryId, createdBy, file).catch(() => null);
+      if (!assetId) {
+        files.push(file);
+        continue;
+      }
+      changed = true;
+      const next = { ...file, assetId };
+      delete next.storageKey;
+      files.push(next);
+    }
+    sections.push({ ...section, files });
+  }
+  const document = { ...parsed.data, sections };
+  if (changed) {
+    await saveGuidelinePage(options.db, categoryId, JSON.stringify(document));
+  }
+  await syncPageAssetFilters(options.db, document);
+  return document;
+}
+
+async function adoptUploadedFile(
+  options: { db: AppDatabase; storage: { read(key: string): Promise<Uint8Array> } },
+  brandId: string,
+  categoryId: string,
+  createdBy: string,
+  file: { storageKey?: string; originalName: string; contentType: string; sizeBytes: number; colors?: { label: string; value: string }[]; styles?: string[] },
+): Promise<string | null> {
+  const storageKey = file.storageKey;
+  if (!storageKey) {
+    return null;
+  }
+  const existing = await liveAssetForStorageKey(options.db, storageKey);
+  if (existing) {
+    return existing;
+  }
+  const bytes = await options.storage.read(storageKey);
+  const created = await createAsset(options.db, {
+    brandId,
+    subBrandId: null,
+    categoryId,
+    name: assetNameFromFile(file.originalName),
+    description: "",
+    usageInstructions: "",
+    status: "published",
+    includeInSimplified: false,
+    featured: false,
+    createdBy,
+    creator: createdBy,
+    tags: [],
+    colors: file.colors ?? [],
+    fonts: (file.styles ?? []).map((style) => ({ id: randomUUID(), style })),
+  });
+  try {
+    await replaceAssetFile(options.db, created.id, {
+      storageKey,
+      originalName: file.originalName,
+      contentType: file.contentType,
+      sizeBytes: file.sizeBytes || bytes.byteLength,
+      checksumSha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+  } catch {
+    await deleteAsset(options.db, created.id, { purge: true });
+    return liveAssetForStorageKey(options.db, storageKey);
+  }
+  return created.id;
+}
+
+type CopiedObject = {
+  storageKey: string;
+  contentType: string;
+  sizeBytes: number;
+  checksumSha256: string;
+};
+
+async function copyStoredFile(
+  storage: FileStorage,
+  source: { storageKey: string; contentType: string },
+): Promise<CopiedObject> {
+  const bytes = await storage.read(source.storageKey);
+  const stored = await storage.put({
+    key: "objects/" + randomUUID(),
+    body: bytes,
+    contentType: source.contentType,
+  });
+  return {
+    storageKey: stored.key,
+    contentType: source.contentType,
+    sizeBytes: stored.size,
+    checksumSha256: stored.checksumSha256,
+  };
+}
+
+function assetNameFromFile(filename: string): string {
+  const base = filename.split(/[/\\]/).pop() ?? filename;
+  const dot = base.lastIndexOf(".");
+  const stem = (dot > 0 ? base.slice(0, dot) : base).replace(/\s+/g, " ").trim();
+  return (stem || "Asset").slice(0, 180);
+}
+
 async function categoryExists(db: AppDatabase, categoryId: string): Promise<boolean> {
   const brand = await getSampleBrand(db);
   if (!brand) {
@@ -1082,6 +1600,39 @@ async function categoryExists(db: AppDatabase, categoryId: string): Promise<bool
   }
   const rows = await listCategories(db, brand.id);
   return rows.some((category) => category.id === categoryId);
+}
+
+function coverContentType(value: string): string {
+  const type = value === "image/jpg" ? "image/jpeg" : value;
+  return ["image/jpeg", "image/png", "image/gif", "image/webp", "image/svg+xml"].includes(type) ? type : "";
+}
+
+function presentCategory<T extends { cover: string }>(category: T) {
+  const parsed = parseCategoryCover(category.cover);
+  return {
+    ...category,
+    cover: categoryCoverKind(category.cover),
+    coverAssetId: parsed?.contentType === "palette" ? parsed.assetId ?? "" : "",
+  };
+}
+
+function categoryCoverKindFrom(cover: { contentType: string }): "image" | "svg" | "palette" {
+  if (cover.contentType === "palette") {
+    return "palette";
+  }
+  return cover.contentType === "image/svg+xml" ? "svg" : "image";
+}
+
+async function deleteOwnedCover(
+  storage: { delete(key: string): Promise<void> },
+  previous: { storageKey?: string } | null,
+  nextKey: string | undefined,
+): Promise<void> {
+  const key = previous?.storageKey;
+  if (!key?.startsWith("covers/") || key === nextKey) {
+    return;
+  }
+  await storage.delete(key).catch(() => undefined);
 }
 
 async function storeUpload(

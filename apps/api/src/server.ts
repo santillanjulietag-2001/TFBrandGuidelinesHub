@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { createSqliteDatabase, ensureAdmin, ensureBrandTeam, pingDatabase, runMigrations, seedSampleBrand, syncAllCombinationAssets } from "@tfhub/db";
+import { openAiAssistant } from "./assistant/model.ts";
+import { openAiFiller } from "./filler/model.ts";
 import { applyBrandBookPages } from "./brand-book.ts";
 import { ensureColorPalettes } from "./color-palettes.ts";
 import { hashPassword } from "./auth/passwords.ts";
@@ -42,6 +44,20 @@ const app = buildApp({
   storage,
   webOrigin: config.webOrigin,
   cookieSecure: config.cookieSecure,
+  complete: config.assistantApiKey
+    ? openAiAssistant({
+        apiKey: config.assistantApiKey,
+        baseUrl: config.assistantBaseUrl,
+        model: config.assistantModel,
+      })
+    : undefined,
+  fill: config.assistantApiKey
+    ? openAiFiller({
+        apiKey: config.assistantApiKey,
+        baseUrl: config.assistantBaseUrl,
+        model: config.assistantModel,
+      })
+    : undefined,
 });
 
 const close = async () => {

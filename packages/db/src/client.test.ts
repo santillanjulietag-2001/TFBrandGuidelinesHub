@@ -52,6 +52,8 @@ test("migrations create app_meta and can run twice", () => {
     "0007_asset_creator.sql",
     "0008_workspace_members.sql",
     "0009_creator_from_uploader.sql",
+    "0010_asset_deleted_at.sql",
+    "0011_category_cover.sql",
   ]);
   assert.deepEqual(second, []);
 

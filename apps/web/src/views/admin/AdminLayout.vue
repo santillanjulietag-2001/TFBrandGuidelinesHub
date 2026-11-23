@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { storeToRefs } from "pinia";
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { useCategoriesStore, type LibraryCategory } from "../../stores/categories";
+import { sectionInsertIndex, selectSections } from "../../section-selection";
+import { placeSectionDrop, sectionRows } from "@tfhub/shared";
+import { adminSidebarMax, adminSidebarMin, clampAdminSidebarWidth, storedAdminSidebarWidth } from "../../sidebar-width";
+import { useCategoriesStore, type LibraryCategory, type PageSectionLink } from "../../stores/categories";
 import { useSessionStore } from "../../stores/session";
 import BackButton from "../../components/BackButton.vue";
-import BrandManualDialog from "../../components/BrandManualDialog.vue";
 import BrandMark from "../../components/BrandMark.vue";
 import DownloadPrompt from "../../components/DownloadPrompt.vue";
 import GlobalSearch from "../../components/GlobalSearch.vue";
@@ -19,15 +21,114 @@ const router = useRouter();
 const route = useRoute();
 const openIds = ref<string[]>([]);
 const menuId = ref("");
-const manualOpen = ref(false);
 const editingId = ref("");
+const editingSection = ref<{ categoryId: string; sectionId: string } | null>(null);
 const creating = ref(false);
 const draftName = ref("");
+const sectionDraft = ref("");
 const draggingId = ref("");
 const dropHint = ref<{ id: string; position: "before" | "after" | "inside" } | null>(null);
 const draggingSection = ref<{ categoryId: string; sectionId: string } | null>(null);
-const sectionDrop = ref<{ categoryId: string; sectionId: string; position: "before" | "after" } | null>(null);
+const draggingSectionIds = ref<string[]>([]);
+const sectionDrop = ref<{ categoryId: string; sectionId: string; position: "before" | "after" | "inside" } | null>(null);
+const sectionFolderDrop = ref("");
+const selectedCategoryId = ref("");
+const selectedIds = ref<string[]>([]);
+const selectionAnchor = ref("");
+const duplicatingSection = ref(false);
+const sidebarWidthKey = "tfhub-admin-sidebar-width";
+const viewportWidth = ref(typeof window === "undefined" ? 1280 : window.innerWidth);
+const sidebarPreferred = ref(readSidebarPreferred());
+const sidebarResizing = ref(false);
+const sidebarWidth = computed(() => clampAdminSidebarWidth(sidebarPreferred.value, viewportWidth.value));
+let resizeOrigin: { x: number; width: number } | null = null;
 let savingRename = false;
+let savingSectionRename = false;
+let renameOpenedAt = 0;
+
+function readSidebarPreferred(): number {
+  try {
+    return storedAdminSidebarWidth(localStorage.getItem(sidebarWidthKey));
+  } catch {
+    return adminSidebarMin;
+  }
+}
+
+function rememberSidebarWidth(value: number): void {
+  try {
+    localStorage.setItem(sidebarWidthKey, String(value));
+  } catch {
+    // The width still applies for this visit when storage is blocked.
+  }
+}
+
+function onSidebarResizeStart(event: PointerEvent): void {
+  if (event.button !== 0 || sidebarResizing.value) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  resizeOrigin = { x: event.clientX, width: sidebarWidth.value };
+  sidebarResizing.value = true;
+  document.body.style.cursor = "col-resize";
+  document.body.style.userSelect = "none";
+  window.addEventListener("pointermove", onSidebarResizeMove, true);
+  window.addEventListener("pointerup", onSidebarResizeEnd, true);
+  window.addEventListener("pointercancel", onSidebarResizeEnd, true);
+}
+
+function onSidebarResizeMove(event: PointerEvent): void {
+  if (!resizeOrigin) {
+    return;
+  }
+  sidebarPreferred.value = clampAdminSidebarWidth(
+    resizeOrigin.width + event.clientX - resizeOrigin.x,
+    viewportWidth.value,
+  );
+}
+
+function onSidebarResizeEnd(event: PointerEvent): void {
+  window.removeEventListener("pointermove", onSidebarResizeMove, true);
+  window.removeEventListener("pointerup", onSidebarResizeEnd, true);
+  window.removeEventListener("pointercancel", onSidebarResizeEnd, true);
+  if (!resizeOrigin) {
+    sidebarResizing.value = false;
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    return;
+  }
+  const next = clampAdminSidebarWidth(
+    resizeOrigin.width + event.clientX - resizeOrigin.x,
+    viewportWidth.value,
+  );
+  resizeOrigin = null;
+  sidebarPreferred.value = next;
+  sidebarResizing.value = false;
+  document.body.style.cursor = "";
+  document.body.style.userSelect = "";
+  rememberSidebarWidth(next);
+}
+
+function onSidebarResizeKey(event: KeyboardEvent): void {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  const step = event.shiftKey ? 48 : 16;
+  const delta = event.key === "ArrowRight" ? step : -step;
+  sidebarPreferred.value = clampAdminSidebarWidth(sidebarWidth.value + delta, viewportWidth.value);
+  rememberSidebarWidth(sidebarPreferred.value);
+}
+
+function resetSidebarWidth(): void {
+  sidebarPreferred.value = adminSidebarMin;
+  rememberSidebarWidth(adminSidebarMin);
+}
+
+function onViewportResize(): void {
+  viewportWidth.value = window.innerWidth;
+}
 let savingCreate = false;
 
 const roots = computed(() =>
@@ -73,7 +174,9 @@ const backFallback = computed(() => {
   return "/library";
 });
 const draftsActive = computed(() => route.name === "drafts");
+const deletedActive = computed(() => route.name === "deleted-assets");
 const assistantActive = computed(() => route.name === "assistant");
+const fillerActive = computed(() => route.name === "filler");
 const homeActive = computed(() => route.name === "home-settings");
 const simplifiedActive = computed(() => route.name === "simplified");
 const libraryActive = computed(() => route.path === "/admin" || route.path.startsWith("/admin/assets") || route.path.startsWith("/admin/palettes"));
@@ -132,14 +235,16 @@ function openDrafts(): void {
   void router.push({ name: "drafts" });
 }
 
+function openDeleted(): void {
+  void router.push({ name: "deleted-assets" });
+}
+
 function openAssistant(): void {
   void router.push({ name: "assistant" });
 }
 
-function onManualApplied(): void {
-  void library.refresh();
-  void library.loadOutlines();
-  library.bumpPages();
+function openFiller(): void {
+  void router.push({ name: "filler" });
 }
 
 function focusOnMount(element: unknown): void {
@@ -151,6 +256,7 @@ function focusOnMount(element: unknown): void {
 
 function startCreate(): void {
   editingId.value = "";
+  editingSection.value = null;
   menuId.value = "";
   draftName.value = "";
   creating.value = true;
@@ -185,8 +291,29 @@ async function saveCreate(): Promise<void> {
 function startRename(category: LibraryCategory): void {
   creating.value = false;
   menuId.value = "";
+  editingSection.value = null;
   editingId.value = category.id;
   draftName.value = category.name;
+  renameOpenedAt = Date.now();
+}
+
+function onFolderRenameBlur(): void {
+  if (!editingId.value) {
+    return;
+  }
+  if (Date.now() - renameOpenedAt < 300) {
+    window.setTimeout(() => {
+      if (!editingId.value) {
+        return;
+      }
+      const input = document.querySelector("[data-folder-rename]");
+      if (input instanceof HTMLInputElement) {
+        input.focus();
+      }
+    }, 0);
+    return;
+  }
+  void saveRename();
 }
 
 function cancelRename(): void {
@@ -245,8 +372,27 @@ function hasChildren(id: string): boolean {
   return categories.value.some((category) => category.parentId === id);
 }
 
-function sectionsOf(id: string): { id: string; title: string }[] {
+function sectionsOf(id: string): PageSectionLink[] {
   return outlines.value[id] ?? [];
+}
+
+function orderedSectionIds(categoryId: string): string[] {
+  return sectionRows(sectionsOf(categoryId)).map((entry) => entry.section.id);
+}
+
+function sectionFamily(categoryId: string, ids: string[]): string[] {
+  const sections = sectionsOf(categoryId);
+  const wanted = new Set(ids);
+  for (const section of sections) {
+    if (section.parentId && wanted.has(section.parentId)) {
+      wanted.add(section.id);
+    }
+  }
+  return sections.map((section) => section.id).filter((id) => wanted.has(id));
+}
+
+function nestSignature(sections: readonly { id: string; parentId?: string }[]): string {
+  return sections.map((section) => section.id + (section.parentId ? ">" + section.parentId : "")).join("\n");
 }
 
 function canExpand(id: string): boolean {
@@ -256,6 +402,219 @@ function canExpand(id: string): boolean {
 function sectionActive(categoryId: string, sectionId: string): boolean {
   return folderId.value === categoryId && route.query.section === sectionId;
 }
+
+function sectionSelection(categoryId: string): string[] {
+  if (selectedCategoryId.value !== categoryId) {
+    return [];
+  }
+  const live = new Set(sectionsOf(categoryId).map((section) => section.id));
+  return selectedIds.value.filter((id) => live.has(id));
+}
+
+function isSectionSelected(categoryId: string, sectionId: string): boolean {
+  return sectionSelection(categoryId).includes(sectionId);
+}
+
+function clearSectionSelection(): void {
+  selectedCategoryId.value = "";
+  selectedIds.value = [];
+  selectionAnchor.value = "";
+}
+
+function toggleSection(categoryId: string, sectionId: string, event: MouseEvent): void {
+  event.preventDefault();
+  const next = selectSections(
+    { categoryId: selectedCategoryId.value, ids: selectedIds.value, anchorId: selectionAnchor.value },
+    categoryId,
+    sectionId,
+    orderedSectionIds(categoryId),
+    event.shiftKey,
+  );
+  selectedCategoryId.value = next.categoryId;
+  selectedIds.value = next.ids;
+  selectionAnchor.value = next.anchorId;
+}
+
+function selectAllSections(categoryId: string): void {
+  const ids = sectionsOf(categoryId).map((section) => section.id);
+  selectedCategoryId.value = ids.length > 0 ? categoryId : "";
+  selectedIds.value = ids;
+  selectionAnchor.value = ids[0] ?? "";
+}
+
+function onSectionClick(categoryId: string, sectionId: string, event: MouseEvent): void {
+  if (event.detail > 1) {
+    return;
+  }
+  if (event.shiftKey || event.metaKey || event.ctrlKey) {
+    toggleSection(categoryId, sectionId, event);
+    return;
+  }
+  void openSection(categoryId, sectionId);
+}
+
+function startSectionRename(categoryId: string, section: { id: string; title: string }): void {
+  creating.value = false;
+  menuId.value = "";
+  editingId.value = "";
+  editingSection.value = { categoryId, sectionId: section.id };
+  sectionDraft.value = section.title;
+  renameOpenedAt = Date.now();
+}
+
+function cancelSectionRename(): void {
+  editingSection.value = null;
+}
+
+function onSectionRenameBlur(): void {
+  if (!editingSection.value) {
+    return;
+  }
+  if (Date.now() - renameOpenedAt < 300) {
+    window.setTimeout(() => {
+      if (!editingSection.value) {
+        return;
+      }
+      const input = document.querySelector("[data-section-rename]");
+      if (input instanceof HTMLInputElement) {
+        input.focus();
+      }
+    }, 0);
+    return;
+  }
+  void saveSectionRename();
+}
+
+async function saveSectionRename(): Promise<void> {
+  const editing = editingSection.value;
+  if (savingSectionRename || !editing) {
+    return;
+  }
+  const next = sectionDraft.value.trim().slice(0, 120);
+  const current = sectionsOf(editing.categoryId).find((section) => section.id === editing.sectionId);
+  if (!current || !next || next === current.title) {
+    editingSection.value = null;
+    return;
+  }
+  savingSectionRename = true;
+  try {
+    const renamed = await library.renameSection(editing.categoryId, editing.sectionId, next);
+    if (renamed) {
+      editingSection.value = null;
+    }
+  } finally {
+    savingSectionRename = false;
+  }
+}
+
+function onSectionKeydown(event: KeyboardEvent): void {
+  if (event.key === "Escape") {
+    clearSectionSelection();
+    return;
+  }
+  if (event.key !== "Delete" && event.key !== "Backspace") {
+    return;
+  }
+  const target = event.target;
+  if (target instanceof HTMLElement && target.closest("input, textarea, [contenteditable='true']")) {
+    return;
+  }
+  if (!selectedCategoryId.value || sectionSelection(selectedCategoryId.value).length === 0) {
+    return;
+  }
+  event.preventDefault();
+  void removeSelectedSections(selectedCategoryId.value);
+}
+
+async function leaveSection(categoryId: string, sectionId: string): Promise<void> {
+  if (folderId.value !== categoryId || route.query.section !== sectionId) {
+    return;
+  }
+  const query = { ...route.query };
+  delete query.section;
+  await router.replace({ path: route.path, query });
+}
+
+async function removeSelectedSections(categoryId: string): Promise<void> {
+  const ids = sectionSelection(categoryId);
+  if (ids.length === 0) {
+    return;
+  }
+  const sections = sectionsOf(categoryId).filter((section) => ids.includes(section.id));
+  const message = sections.length === 1
+    ? 'Delete "' + (sections[0]?.title.trim() || "this subcategory") + '"? This cannot be undone.'
+    : "Delete " + sections.length + " subcategories? This cannot be undone.";
+  if (!window.confirm(message)) {
+    return;
+  }
+  const removed = await library.removeSections(categoryId, ids);
+  if (!removed) {
+    return;
+  }
+  if (typeof route.query.section === "string" && ids.includes(route.query.section)) {
+    await leaveSection(categoryId, route.query.section);
+  }
+  clearSectionSelection();
+}
+
+function sectionIdsInOrder(categoryId: string, ids: string[]): string[] {
+  const order = sectionsOf(categoryId).map((section) => section.id);
+  return ids.filter((id) => order.includes(id)).sort((left, right) => order.indexOf(left) - order.indexOf(right));
+}
+
+async function duplicateSections(categoryId: string, ids: string[]): Promise<void> {
+  const ordered = sectionIdsInOrder(categoryId, ids);
+  if (duplicatingSection.value || ordered.length === 0) {
+    return;
+  }
+  duplicatingSection.value = true;
+  try {
+    await library.duplicateSections(categoryId, ordered);
+  } finally {
+    duplicatingSection.value = false;
+  }
+}
+
+async function duplicateSection(categoryId: string, section: { id: string; title: string }): Promise<void> {
+  const selected = sectionSelection(categoryId);
+  const ids = selected.length > 1 && selected.includes(section.id) ? selected : [section.id];
+  await duplicateSections(categoryId, ids);
+}
+
+async function removeSection(categoryId: string, section: { id: string; title: string }): Promise<void> {
+  const selected = sectionSelection(categoryId);
+  if (selected.length > 1 && selected.includes(section.id)) {
+    await removeSelectedSections(categoryId);
+    return;
+  }
+  const title = section.title.trim() || "this subcategory";
+  if (!window.confirm('Delete "' + title + '"? This cannot be undone.')) {
+    return;
+  }
+  const removed = await library.removeSection(categoryId, section.id);
+  if (!removed) {
+    return;
+  }
+  await leaveSection(categoryId, section.id);
+}
+
+watch(outlines, () => {
+  if (!selectedCategoryId.value) {
+    return;
+  }
+  const live = new Set(sectionsOf(selectedCategoryId.value).map((section) => section.id));
+  const ids = selectedIds.value.filter((id) => live.has(id));
+  if (!live.has(selectionAnchor.value)) {
+    selectionAnchor.value = ids[0] ?? "";
+  }
+  if (ids.length === selectedIds.value.length) {
+    return;
+  }
+  selectedIds.value = ids;
+  if (ids.length === 0) {
+    clearSectionSelection();
+  }
+});
 
 async function openSection(categoryId: string, sectionId: string): Promise<void> {
   if (folderId.value !== categoryId || route.query.section !== sectionId) {
@@ -323,6 +682,22 @@ function onDragStart(category: LibraryCategory, event: DragEvent): void {
 }
 
 function onDragOver(over: LibraryCategory, event: DragEvent): void {
+  if (draggingSection.value) {
+    if (draggingSection.value.categoryId === over.id) {
+      if (sectionFolderDrop.value === over.id) {
+        sectionFolderDrop.value = "";
+      }
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "move";
+    }
+    sectionFolderDrop.value = over.id;
+    sectionDrop.value = null;
+    dropHint.value = null;
+    return;
+  }
   const position = dropPosition(over, event);
   if (!position) {
     if (dropHint.value?.id === over.id) {
@@ -335,6 +710,10 @@ function onDragOver(over: LibraryCategory, event: DragEvent): void {
 }
 
 async function onDrop(over: LibraryCategory, event: DragEvent): Promise<void> {
+  if (draggingSection.value) {
+    await onSectionDropOnFolder(over, event);
+    return;
+  }
   event.preventDefault();
   const draggedId = draggingId.value;
   const position = dropHint.value?.id === over.id ? dropHint.value.position : null;
@@ -359,19 +738,33 @@ function onDragEnd(): void {
 }
 
 function sectionDropClass(categoryId: string, sectionId: string): string {
-  if (draggingSection.value?.sectionId === sectionId && draggingSection.value.categoryId === categoryId) {
+  if (draggingSection.value?.categoryId === categoryId && draggingSectionIds.value.includes(sectionId)) {
     return "opacity-40";
   }
   const hint = sectionDrop.value;
   if (!hint || hint.categoryId !== categoryId || hint.sectionId !== sectionId) {
     return "";
   }
+  if (hint.position === "inside") {
+    return "!bg-pea ring-2 ring-mint";
+  }
   return hint.position === "before" ? "shadow-[inset_0_2px_0_0_#00665A]" : "shadow-[inset_0_-2px_0_0_#00665A]";
 }
 
+function movingSectionIds(categoryId: string, sectionId: string): string[] {
+  const order = orderedSectionIds(categoryId);
+  const selected = sectionSelection(categoryId);
+  if (selected.length > 1 && selected.includes(sectionId)) {
+    return order.filter((id) => selected.includes(id));
+  }
+  return [sectionId];
+}
+
 function onSectionDragStart(categoryId: string, sectionId: string, event: DragEvent): void {
+  const moving = movingSectionIds(categoryId, sectionId);
   draggingSection.value = { categoryId, sectionId };
-  event.dataTransfer?.setData("text/plain", sectionId);
+  draggingSectionIds.value = moving;
+  event.dataTransfer?.setData("text/plain", moving.join("\n"));
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = "move";
   }
@@ -384,7 +777,10 @@ function onSectionDragStart(categoryId: string, sectionId: string, event: DragEv
 
 function onSectionDragOver(categoryId: string, sectionId: string, event: DragEvent): void {
   const drag = draggingSection.value;
-  if (!drag || drag.categoryId !== categoryId || drag.sectionId === sectionId) {
+  if (!drag || draggingSectionIds.value.includes(sectionId)) {
+    if (sectionDrop.value?.categoryId === categoryId && sectionDrop.value.sectionId === sectionId) {
+      sectionDrop.value = null;
+    }
     return;
   }
   const row = event.currentTarget;
@@ -393,8 +789,17 @@ function onSectionDragOver(categoryId: string, sectionId: string, event: DragEve
   }
   event.preventDefault();
   event.stopPropagation();
+  if (event.dataTransfer) {
+    event.dataTransfer.dropEffect = "move";
+  }
+  sectionFolderDrop.value = "";
   const bounds = row.getBoundingClientRect();
-  const position = event.clientY - bounds.top < bounds.height / 2 ? "before" : "after";
+  const ratio = bounds.height === 0 ? 0.5 : (event.clientY - bounds.top) / bounds.height;
+  const samePage = drag.categoryId === categoryId;
+  const canNest = samePage && placeSectionDrop(sectionsOf(categoryId), draggingSectionIds.value, sectionId, "inside");
+  const position = canNest && ratio > 0.28 && ratio < 0.72
+    ? "inside"
+    : ratio < 0.5 ? "before" : "after";
   sectionDrop.value = { categoryId, sectionId, position };
 }
 
@@ -402,41 +807,82 @@ async function onSectionDrop(categoryId: string, sectionId: string, event: DragE
   event.preventDefault();
   event.stopPropagation();
   const drag = draggingSection.value;
+  const moving = draggingSectionIds.value.slice();
   const hint = sectionDrop.value;
   draggingSection.value = null;
+  draggingSectionIds.value = [];
   sectionDrop.value = null;
-  if (!drag || drag.categoryId !== categoryId || drag.sectionId === sectionId) {
-    return;
-  }
-  const sections = sectionsOf(categoryId).map((section) => section.id);
-  const from = sections.indexOf(drag.sectionId);
-  let to = sections.indexOf(sectionId);
-  if (from < 0 || to < 0) {
+  sectionFolderDrop.value = "";
+  if (!drag || moving.length === 0) {
     return;
   }
   const position = hint?.sectionId === sectionId ? hint.position : "before";
-  sections.splice(from, 1);
-  if (from < to) {
-    to -= 1;
+  if (drag.categoryId !== categoryId) {
+    const edge = position === "after" ? "after" : "before";
+    const ids = sectionFamily(drag.categoryId, moving);
+    const index = sectionInsertIndex(sectionsOf(categoryId).map((section) => section.id), ids, sectionId, edge);
+    if (index === null) {
+      return;
+    }
+    const moved = await library.moveSections(drag.categoryId, categoryId, ids, index);
+    if (moved && position === "inside") {
+      const placed = placeSectionDrop(sectionsOf(categoryId), ids, sectionId, "inside");
+      if (placed && nestSignature(placed) !== nestSignature(sectionsOf(categoryId))) {
+        await library.arrangeSections(categoryId, placed);
+      }
+    }
+    if (moved && !openIds.value.includes(categoryId)) {
+      openIds.value = [...openIds.value, categoryId];
+    }
+    return;
   }
-  if (position === "after") {
-    to += 1;
+  const current = sectionsOf(categoryId);
+  const placed = placeSectionDrop(current, moving, sectionId, position);
+  if (!placed || nestSignature(placed) === nestSignature(current)) {
+    return;
   }
-  sections.splice(to, 0, drag.sectionId);
-  await library.reorderSections(categoryId, sections);
+  await library.arrangeSections(categoryId, placed);
+}
+
+async function onSectionDropOnFolder(over: LibraryCategory, event: DragEvent): Promise<void> {
+  event.preventDefault();
+  event.stopPropagation();
+  const drag = draggingSection.value;
+  const moving = draggingSectionIds.value.slice();
+  draggingSection.value = null;
+  draggingSectionIds.value = [];
+  sectionDrop.value = null;
+  sectionFolderDrop.value = "";
+  if (!drag || drag.categoryId === over.id || moving.length === 0) {
+    return;
+  }
+  const moved = await library.moveSections(drag.categoryId, over.id, sectionFamily(drag.categoryId, moving), sectionsOf(over.id).length);
+  if (moved && !openIds.value.includes(over.id)) {
+    openIds.value = [...openIds.value, over.id];
+  }
 }
 
 function onSectionDragEnd(): void {
   draggingSection.value = null;
+  draggingSectionIds.value = [];
   sectionDrop.value = null;
+  sectionFolderDrop.value = "";
 }
 
 function onPointerDown(event: PointerEvent): void {
   const target = event.target;
-  if (target instanceof Element && target.closest("[data-folder-menu]")) {
+  if (!(target instanceof Element)) {
     return;
   }
-  menuId.value = "";
+  if (target.closest("[data-sidebar-resize]")) {
+    return;
+  }
+  if (!target.closest("[data-folder-menu]")) {
+    menuId.value = "";
+  }
+  if (!target.closest("[data-section-row]") && !target.closest("[data-section-selection]")) {
+    clearSectionSelection();
+  }
 }
 
 async function signOut(): Promise<void> {
@@ -446,6 +892,7 @@ async function signOut(): Promise<void> {
 
 onMounted(async () => {
   document.addEventListener("pointerdown", onPointerDown);
+  window.addEventListener("resize", onViewportResize);
   await library.load();
   void library.loadOutlines();
   if (openIds.value.length === 0) {
@@ -455,6 +902,12 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", onPointerDown);
+  window.removeEventListener("resize", onViewportResize);
+  window.removeEventListener("pointermove", onSidebarResizeMove, true);
+  window.removeEventListener("pointerup", onSidebarResizeEnd, true);
+  window.removeEventListener("pointercancel", onSidebarResizeEnd, true);
+  document.body.style.cursor = "";
+  document.body.style.userSelect = "";
 });
 </script>
 
@@ -471,9 +924,31 @@ onBeforeUnmount(() => {
     </header>
     <div class="md:flex">
     <aside
-      class="flex w-full shrink-0 flex-col border-b border-zinc-200 bg-white md:sticky md:w-64 md:border-b-0 md:border-r"
+      class="admin-sidebar relative flex w-full shrink-0 flex-col border-b border-zinc-200 bg-white md:sticky md:border-b-0 md:border-r"
       :class="assetBrowser ? 'md:top-0 md:h-screen' : 'md:top-16 md:h-[calc(100vh-4rem)]'"
+      :style="{ '--admin-sidebar-width': sidebarWidth + 'px' }"
+      @keydown="onSectionKeydown"
     >
+      <div
+        class="group/resize absolute inset-y-0 -right-2.5 z-30 hidden w-5 cursor-col-resize touch-none md:block"
+        data-sidebar-resize
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize menu"
+        :aria-valuemin="adminSidebarMin"
+        :aria-valuemax="adminSidebarMax"
+        :aria-valuenow="sidebarWidth"
+        tabindex="0"
+        title="Drag to widen the menu. Double-click to reset."
+        @pointerdown="onSidebarResizeStart"
+        @keydown="onSidebarResizeKey"
+        @dblclick="resetSidebarWidth"
+      >
+        <span
+          class="pointer-events-none absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-transparent group-hover/resize:bg-mint group-focus-visible/resize:bg-mint"
+          :class="sidebarResizing ? 'bg-mint' : ''"
+        />
+      </div>
       <div class="border-b border-zinc-200 px-4 pb-3 pt-4">
         <BrandMark />
         <router-link
@@ -662,6 +1137,25 @@ onBeforeUnmount(() => {
         </button>
         <button
           class="mt-1 flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left"
+          :class="deletedActive ? 'bg-mint font-semibold text-parsnip' : 'text-squid hover:bg-parsnip'"
+          type="button"
+          @click="openDeleted"
+        >
+          <svg
+            class="h-4 w-4"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M6 2.5h4l.5 1H13v1.5H3V3.5h2.5l.5-1ZM4.5 6h1.2l.4 7h3.8l.4-7h1.2l-.5 8.2a1 1 0 0 1-1 .8H6a1 1 0 0 1-1-.8L4.5 6Z"
+              fill="currentColor"
+            />
+          </svg>
+          Deleted
+        </button>
+        <button
+          class="mt-1 flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left"
           :class="assistantActive ? 'bg-mint font-semibold text-parsnip' : 'text-squid hover:bg-parsnip'"
           type="button"
           @click="openAssistant"
@@ -682,12 +1176,13 @@ onBeforeUnmount(() => {
           AskForkie
         </button>
         <button
-          class="mt-1 flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-squid hover:bg-parsnip"
+          class="mt-1 flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left"
+          :class="fillerActive ? 'bg-mint font-semibold text-parsnip' : 'text-squid hover:bg-parsnip'"
           type="button"
-          @click="manualOpen = true"
+          @click="openFiller"
         >
           <svg
-            class="h-4 w-4"
+            class="h-4 w-4 shrink-0"
             viewBox="0 0 16 16"
             fill="none"
             aria-hidden="true"
@@ -706,7 +1201,7 @@ onBeforeUnmount(() => {
               stroke-linejoin="round"
             />
           </svg>
-          Brand manual
+          Brand Manual Filler
         </button>
       </nav>
 
@@ -756,7 +1251,7 @@ onBeforeUnmount(() => {
           v-for="row in rows"
           :key="row.category.id"
           class="mt-0.5 rounded-lg"
-          :class="[row.depth ? 'ml-7' : '', dropClass(row.category), draggingId === row.category.id ? 'opacity-40' : '']"
+          :class="[row.depth ? 'ml-7' : '', dropClass(row.category), draggingId === row.category.id ? 'opacity-40' : '', sectionFolderDrop === row.category.id ? 'bg-pea/50 ring-1 ring-mint' : '']"
           data-folder-menu
           data-folder-row
           @dragover="onDragOver(row.category, $event)"
@@ -778,7 +1273,8 @@ onBeforeUnmount(() => {
               v-model="draftName"
               class="min-w-0 flex-1 rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm"
               :aria-label="'Rename ' + row.category.name"
-              @blur="saveRename"
+              data-folder-rename
+              @blur="onFolderRenameBlur"
               @keydown.enter.prevent="saveRename"
               @keydown.esc.prevent="cancelRename"
             >
@@ -881,33 +1377,161 @@ onBeforeUnmount(() => {
           </div>
           <ul
             v-if="openIds.includes(row.category.id) && sectionsOf(row.category.id).length"
-            class="mb-1"
+            class="mb-1 select-none"
             :class="row.depth ? 'ml-12' : 'ml-9'"
           >
             <li
-              v-for="section in sectionsOf(row.category.id)"
-              :key="section.id"
-              class="flex items-center rounded-lg"
-              :class="sectionDropClass(row.category.id, section.id)"
-              data-section-row
-              @dragover="onSectionDragOver(row.category.id, section.id, $event)"
-              @drop="onSectionDrop(row.category.id, section.id, $event)"
+              v-if="sectionSelection(row.category.id).length"
+              class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-1 py-0.5"
+              data-section-selection
             >
+              <span class="text-xs font-medium text-zinc-500">{{ sectionSelection(row.category.id).length }} selected</span>
+              <span class="flex items-center gap-0.5">
+                <button
+                  v-if="sectionSelection(row.category.id).length < sectionsOf(row.category.id).length"
+                  class="rounded px-1 py-0.5 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+                  type="button"
+                  @click="selectAllSections(row.category.id)"
+                >
+                  All
+                </button>
+                <button
+                  class="rounded px-1 py-0.5 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+                  type="button"
+                  @click="clearSectionSelection"
+                >
+                  Clear
+                </button>
+                <button
+                  class="rounded px-1 py-0.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-40"
+                  type="button"
+                  :disabled="duplicatingSection || sectionsOf(row.category.id).length + sectionSelection(row.category.id).length > 30"
+                  @click="duplicateSections(row.category.id, sectionSelection(row.category.id))"
+                >
+                  Duplicate
+                </button>
+                <button
+                  class="rounded px-1 py-0.5 text-xs font-medium text-red-700 hover:bg-red-50"
+                  type="button"
+                  @click="removeSelectedSections(row.category.id)"
+                >
+                  Delete
+                </button>
+              </span>
+            </li>
+            <li
+              v-for="entry in sectionRows(sectionsOf(row.category.id))"
+              :key="entry.section.id"
+              class="group/section flex items-center rounded-lg"
+              :class="[entry.depth ? 'ml-5' : '', sectionDropClass(row.category.id, entry.section.id), isSectionSelected(row.category.id, entry.section.id) ? 'bg-parsnip' : '']"
+              data-section-row
+              @dragover="onSectionDragOver(row.category.id, entry.section.id, $event)"
+              @drop="onSectionDrop(row.category.id, entry.section.id, $event)"
+            >
+              <template v-for="section in [entry.section]" :key="section.id">
               <button
-                class="min-w-0 flex-1 truncate rounded-lg px-3 py-1 text-left text-sm"
+                class="grid h-7 w-6 shrink-0 place-items-center rounded"
+                type="button"
+                role="checkbox"
+                :aria-checked="isSectionSelected(row.category.id, section.id)"
+                :aria-label="'Select ' + section.title"
+                title="Select"
+                @click="toggleSection(row.category.id, section.id, $event)"
+              >
+                <span
+                  class="grid h-3.5 w-3.5 place-items-center rounded border"
+                  :class="isSectionSelected(row.category.id, section.id) ? 'border-squid bg-squid text-white' : 'border-zinc-300 bg-white'"
+                >
+                  <svg
+                    v-if="isSectionSelected(row.category.id, section.id)"
+                    class="h-2.5 w-2.5"
+                    viewBox="0 0 12 12"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M2.2 6.2 4.7 8.6 9.8 3.4"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.6"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                </span>
+              </button>
+              <input
+                v-if="editingSection?.categoryId === row.category.id && editingSection.sectionId === section.id"
+                :ref="focusOnMount"
+                v-model="sectionDraft"
+                class="min-w-0 flex-1 rounded-lg border border-zinc-300 bg-white px-2 py-1 text-sm"
+                maxlength="120"
+                :aria-label="'Rename ' + section.title"
+                data-section-rename
+                @blur="onSectionRenameBlur"
+                @click.stop
+                @keydown.enter.prevent="saveSectionRename"
+                @keydown.esc.prevent="cancelSectionRename"
+              >
+              <button
+                v-else
+                class="min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-left text-sm"
                 :class="sectionActive(row.category.id, section.id) ? 'bg-pea font-semibold text-squid' : 'text-squid/80 hover:bg-parsnip'"
                 type="button"
                 :title="section.title"
-                @click="openSection(row.category.id, section.id)"
+                @click="onSectionClick(row.category.id, section.id, $event)"
+                @dblclick.stop.prevent="startSectionRename(row.category.id, section)"
               >
                 {{ section.title }}
+              </button>
+              <button
+                class="grid h-7 w-5 shrink-0 place-items-center rounded text-zinc-400 opacity-0 hover:text-zinc-800 focus:opacity-100 disabled:opacity-40 group-hover/section:opacity-100 group-focus-within/section:opacity-100"
+                :class="sectionActive(row.category.id, section.id) || isSectionSelected(row.category.id, section.id) ? 'opacity-100' : ''"
+                type="button"
+                :disabled="duplicatingSection || sectionsOf(row.category.id).length >= 30"
+                :aria-label="isSectionSelected(row.category.id, section.id) && sectionSelection(row.category.id).length > 1 ? 'Duplicate selected' : 'Duplicate ' + section.title"
+                :title="isSectionSelected(row.category.id, section.id) && sectionSelection(row.category.id).length > 1 ? 'Duplicate selected' : 'Duplicate subcategory'"
+                @click="duplicateSection(row.category.id, section)"
+              >
+                <svg
+                  class="h-3.5 w-3.5"
+                  viewBox="0 0 16 16"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M6 1.5h6.5A1.5 1.5 0 0 1 14 3v7.5h-1.5V3.25a.25.25 0 0 0-.25-.25H6V1.5ZM2.5 4h7A1.5 1.5 0 0 1 11 5.5v7A1.5 1.5 0 0 1 9.5 14h-7A1.5 1.5 0 0 1 1 12.5v-7A1.5 1.5 0 0 1 2.5 4Z"
+                    fill="currentColor"
+                  />
+                </svg>
+              </button>
+              <button
+                class="grid h-7 w-5 shrink-0 place-items-center rounded text-zinc-400 opacity-0 hover:text-red-700 focus:opacity-100 group-hover/section:opacity-100 group-focus-within/section:opacity-100"
+                :class="sectionActive(row.category.id, section.id) || isSectionSelected(row.category.id, section.id) ? 'opacity-100' : ''"
+                type="button"
+                :aria-label="isSectionSelected(row.category.id, section.id) && sectionSelection(row.category.id).length > 1 ? 'Remove selected' : 'Remove ' + section.title"
+                :title="isSectionSelected(row.category.id, section.id) && sectionSelection(row.category.id).length > 1 ? 'Remove selected' : 'Remove subcategory'"
+                @click="removeSection(row.category.id, section)"
+              >
+                <svg
+                  class="h-3.5 w-3.5"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M3.4 4.4h9.2M6.2 4.4V3.2h3.6v1.2M4.8 4.4l.45 8.2h5.5l.45-8.2"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
               </button>
               <button
                 class="grid h-7 w-5 shrink-0 cursor-grab place-items-center text-zinc-400 active:cursor-grabbing"
                 draggable="true"
                 type="button"
-                aria-label="Drag to reorder"
-                title="Drag to reorder"
+                :aria-label="isSectionSelected(row.category.id, section.id) && sectionSelection(row.category.id).length > 1 ? 'Drag to move the selected subcategories' : 'Drag to move subcategory'"
+                :title="isSectionSelected(row.category.id, section.id) && sectionSelection(row.category.id).length > 1 ? 'Drop onto the middle of a subcategory to make these subtitles' : 'Drop onto the middle of a subcategory to make this a subtitle'"
                 @dragstart="onSectionDragStart(row.category.id, section.id, $event)"
                 @dragend="onSectionDragEnd"
               >
@@ -924,6 +1548,7 @@ onBeforeUnmount(() => {
                   <circle cx="9" cy="13" r="1.15" fill="currentColor" />
                 </svg>
               </button>
+              </template>
             </li>
           </ul>
           <div
@@ -1099,10 +1724,5 @@ onBeforeUnmount(() => {
     </main>
     </div>
     <DownloadPrompt />
-    <BrandManualDialog
-      :open="manualOpen"
-      @close="manualOpen = false"
-      @applied="onManualApplied"
-    />
   </div>
 </template>

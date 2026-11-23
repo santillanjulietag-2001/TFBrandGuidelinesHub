@@ -13,9 +13,32 @@ export function renderRichText(value: string): string {
 }
 
 const dontMark = /^(?:[\u274C\u2715\u2716\u2717\u2718\u00D7]\uFE0F?\s*)+/u;
+const apostrophe = "['\u2019\u2018\u00B4\u0060\u02BC\u2032\uFF07]";
+const ruleBody = `do(?:\\s+not|n${apostrophe}?t)?`;
+const rulePrefix = new RegExp(`^${ruleBody}\\b`, "i");
+const ruleInMarkup = new RegExp(
+  `(?:^|>|<br\\s*/?>)\\s*(?:[\\u274C\\u2715\\u2716\\u2717\\u2718\\u00D7]\\uFE0F?\\s*)*${ruleBody}\\b`,
+  "i",
+);
+
+export function hasGuidanceRule(html: string): boolean {
+  if (!html) {
+    return false;
+  }
+  const decoded = html.replace(/&(?:apos|rsquo|lsquo|#0*39|#0*8217|#x0*2019);/gi, "'");
+  return ruleInMarkup.test(decoded);
+}
+
+export function guidanceLabel(value: string): string | null {
+  const cleaned = value.replace(/\u00a0/g, " ").trim().replace(dontMark, "").trim();
+  if (!rulePrefix.test(cleaned) || !oneStatement(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
 
 export function presentDonts(html: string): string {
-  if (!html || !/do not/i.test(html)) {
+  if (!hasGuidanceRule(html)) {
     return html;
   }
   const doc = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
@@ -39,7 +62,7 @@ export function presentDonts(html: string): string {
     list.append(item);
   };
   const take = (text: string, htmlLine: string | null) => {
-    const label = dontLabel(text);
+    const label = guidanceLabel(text);
     if (label) {
       add(label);
       return;
@@ -81,12 +104,8 @@ export function presentDonts(html: string): string {
   return root.innerHTML.trim();
 }
 
-function dontLabel(value: string): string | null {
-  const cleaned = value.replace(/\u00a0/g, " ").trim().replace(dontMark, "").trim();
-  if (!/^do not\b/i.test(cleaned)) {
-    return null;
-  }
-  return cleaned;
+function oneStatement(value: string): boolean {
+  return value.split(/(?<=[.!?])\s+(?=[A-Z\u201C"])/).length === 1;
 }
 
 export function sanitizeRichText(html: string): string {

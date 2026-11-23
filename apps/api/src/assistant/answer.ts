@@ -1,3 +1,5 @@
+import type { AssistantCompletion } from "./model.ts";
+
 const STOP = new Set([
   "a", "an", "the", "of", "and", "or", "to", "in", "on", "for", "is", "are", "was", "were",
   "what", "how", "do", "does", "can", "i", "we", "with", "about", "please", "me", "tell",
@@ -5,6 +7,25 @@ const STOP = new Set([
   "que", "para", "como", "sobre", "usar", "deberia", "cual", "donde", "con", "una", "uno",
   "los", "las", "del", "por", "el", "la", "un", "al", "se", "su", "sus",
 ]);
+
+const SYNONYM = new Map<string, string>();
+for (const group of [
+  ["color", "colors", "colour", "colours", "colores", "paleta", "palette"],
+  ["brand", "marca", "branding"],
+  ["logo", "logos", "logotipo", "logotipos", "logotype", "symbol", "simbolo"],
+  ["type", "typeface", "typefaces", "typography", "tipografia", "font", "fonts", "fuente", "fuentes"],
+  ["voice", "tono", "voz"],
+  ["green", "greens", "verde", "verdes"],
+  ["background", "backgrounds", "fondo", "fondos"],
+  ["partner", "partners", "partnership", "socio", "socios"],
+  ["size", "sizes", "sizing", "tamano", "medida", "medidas"],
+  ["illustration", "illustrations", "ilustracion", "ilustraciones"],
+]) {
+  const canonical = group[0] ?? "";
+  for (const word of group) {
+    SYNONYM.set(word, canonical);
+  }
+}
 
 export type KnowledgeChunk = {
   label: string;
@@ -55,33 +76,139 @@ const FOUND_MANY = [
   "I found a couple of bits on this. Here they are, word for word.",
 ];
 
+type RankedChunk = { chunk: KnowledgeChunk; score: number };
+
+type AssistantDraft = {
+  answer: AssistantAnswer;
+  confident: boolean;
+  excerpts: { label: string; text: string }[];
+  query: string[];
+};
+
 export function answerFrom(chunks: KnowledgeChunk[], library: LibraryCandidate[], message: string): AssistantAnswer {
-  const query = tokens(message);
-  const empty = (answer: string): AssistantAnswer => ({ answer, sources: [], assets: [] });
-  if (query.length === 0) {
-    return empty("Tell me what you're after, like the logo, colours or type, and I'll look it up.");
+  return draftAnswer(chunks, library, message).answer;
+}
+
+export async function resolveAssistant(
+  chunks: KnowledgeChunk[],
+  library: LibraryCandidate[],
+  message: string,
+  complete?: AssistantCompletion,
+): Promise<AssistantAnswer> {
+  const draft = draftAnswer(chunks, library, message);
+  if (draft.confident || !complete || draft.excerpts.length === 0) {
+    return draft.answer;
   }
+  let completed: Awaited<ReturnType<AssistantCompletion>> = null;
+  try {
+    completed = await complete({ message, excerpts: draft.excerpts });
+  } catch {
+    completed = null;
+  }
+  const written = completed?.answer.trim() ?? "";
+  if (!written) {
+    return draft.answer;
+  }
+  if (!completed?.covered) {
+    return { answer: written.slice(0, 1200), sources: [], assets: [] };
+  }
+  return cite(chunks, library, draft.query, written.slice(0, 1200), completed.labels);
+}
+
+function draftAnswer(chunks: KnowledgeChunk[], library: LibraryCandidate[], message: string): AssistantDraft {
+  const query = tokens(message);
   const ranked = chunks
     .map((chunk) => ({ chunk, score: scoreChunk(query, chunk) }))
-    .filter((item) => item.score > 0)
-    .sort((left, right) => right.score - left.score);
+    .sort((left, right) => right.score - left.score || left.chunk.label.localeCompare(right.chunk.label));
+  const excerpts = excerptsFrom(ranked);
+  const empty = (answer: string, confident: boolean): AssistantDraft => ({
+    answer: { answer, sources: [], assets: [] },
+    confident,
+    excerpts,
+    query,
+  });
+  if (query.length === 0) {
+    return empty("Tell me what you're after, like the logo, colours or type, and I'll look it up.", true);
+  }
   const best = ranked[0];
   const minimum = query.length >= 3 ? 2 : 1;
   if (!best || best.score < minimum) {
-    return empty("I had a look, and that isn't written in the pages or files I can use. Try the logo, colours or type, or ask it the way it might appear on the page.");
+    return empty("I had a look, and that isn't written in the pages or files I can use. Try the logo, colours or type, or ask it the way it might appear on the page.", false);
   }
   const chosen = ranked.filter((item) => item.score >= Math.max(minimum, best.score - 1)).slice(0, 2);
-  const sources = chosen.map((item) => ({
-    label: item.chunk.label,
-    text: clip(item.chunk.text),
-    href: pageHref(item.chunk.categoryId, item.chunk.sectionId),
-  }));
+  const sources = sourcesFrom(chosen.map((item) => item.chunk));
   const assets = pickAssets(chosen.map((item) => item.chunk), library, query);
   return {
-    answer: spokenAnswer(message, sources.length, assets.length),
+    answer: {
+      answer: spokenAnswer(message, sources.length, assets.length),
+      sources,
+      assets,
+    },
+    confident: best.score >= (query.length <= 2 ? 1 : 3),
+    excerpts,
+    query,
+  };
+}
+
+function cite(
+  chunks: KnowledgeChunk[],
+  library: LibraryCandidate[],
+  query: string[],
+  answer: string,
+  labels: string[],
+): AssistantAnswer {
+  const wanted = new Set(labels.map((label) => label.trim().toLowerCase()));
+  const chosen: KnowledgeChunk[] = [];
+  const seen = new Set<string>();
+  for (const chunk of chunks) {
+    const key = chunk.label.trim().toLowerCase();
+    if (!wanted.has(key) || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    chosen.push(chunk);
+    if (chosen.length >= 2) {
+      break;
+    }
+  }
+  const sources = sourcesFrom(chosen);
+  const assets = pickAssets(chosen, library, query);
+  if (sources.length === 0) {
+    return { answer, sources: [], assets: [] };
+  }
+  return {
+    answer: assets.length > 0 && !/related files/i.test(answer) ? answer + " The related files are just underneath." : answer,
     sources,
     assets,
   };
+}
+
+function sourcesFrom(chunks: KnowledgeChunk[]): CitedSource[] {
+  return chunks.map((chunk) => ({
+    label: chunk.label,
+    text: clip(chunk.text),
+    href: pageHref(chunk.categoryId, chunk.sectionId),
+  }));
+}
+
+function excerptsFrom(ranked: RankedChunk[]): { label: string; text: string }[] {
+  const excerpts: { label: string; text: string }[] = [];
+  const seen = new Set<string>();
+  let used = 0;
+  for (const item of ranked) {
+    const key = item.chunk.label + "\n" + item.chunk.text.slice(0, 80);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    const text = clip(item.chunk.text);
+    if (excerpts.length >= 20 || used + text.length > 20_000) {
+      break;
+    }
+    used += text.length;
+    excerpts.push({ label: item.chunk.label, text });
+  }
+  return excerpts;
 }
 
 function spokenAnswer(message: string, sourceCount: number, assetCount: number): string {
@@ -176,12 +303,17 @@ function scoreChunk(query: string[], chunk: KnowledgeChunk): number {
 function tokens(value: string): string[] {
   const seen = new Set<string>();
   const words: string[] = [];
-  for (const raw of value.toLowerCase().split(/[^a-z0-9]+/)) {
-    if (raw.length < 3 || STOP.has(raw) || seen.has(raw)) {
+  const folded = value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  for (const raw of folded.split(/[^a-z0-9]+/)) {
+    if (raw.length < 3 || STOP.has(raw)) {
       continue;
     }
-    seen.add(raw);
-    words.push(raw);
+    const word = SYNONYM.get(raw) ?? raw;
+    if (seen.has(word)) {
+      continue;
+    }
+    seen.add(word);
+    words.push(word);
   }
   return words;
 }

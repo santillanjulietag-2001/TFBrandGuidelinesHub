@@ -4,6 +4,7 @@ import { defaultHomeScreen, homeScreenInputSchema } from "@tfhub/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { hashToken, readCookie } from "../auth/passwords.ts";
+import { contentDisposition, servedContentType } from "../file-response.ts";
 import type { FileStorage } from "../storage/file-storage.ts";
 
 const maxMediaBytes = 80 * 1024 * 1024;
@@ -303,10 +304,9 @@ async function sendStored(
     return reply.code(404).send({ message: missing });
   }
   const bytes = await storage.read(file.storageKey);
-  const filename = safeFileName(file.originalName);
   reply.header("x-content-type-options", "nosniff");
-  reply.header("content-type", file.contentType);
-  reply.header("content-disposition", 'inline; filename="' + filename.replaceAll('"', "") + '"');
+  reply.header("content-type", servedContentType(file.contentType, file.originalName));
+  reply.header("content-disposition", contentDisposition("inline", file.originalName));
   reply.header("cache-control", "no-cache");
   return reply.send(Buffer.from(bytes));
 }

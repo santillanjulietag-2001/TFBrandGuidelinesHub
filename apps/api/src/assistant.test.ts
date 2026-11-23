@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createSqliteDatabase, ensureAdmin, runMigrations, seedSampleBrand } from "@tfhub/db";
+import { resolveAssistant } from "./assistant/answer.ts";
+import { readModelAnswer } from "./assistant/model.ts";
 import { buildApp } from "./app.ts";
 import { hashPassword } from "./auth/passwords.ts";
 import { createFileStorage } from "./storage/create-file-storage.ts";
@@ -217,6 +219,117 @@ test("the assistant answers from published pages and uploaded PDFs", async () =>
       ]),
     });
     assert.equal(binary.statusCode, 400);
+  } finally {
+    await app.close();
+    sqlite.close();
+  }
+});
+
+test("a clear colour question stays on the page and a miss can ask the model", async () => {
+  const colour = {
+    label: "Color · Introduction",
+    text: "TheFork is a green brand. Pea leads, with Kale and Mint beside it. The secondary palette adds the warm and cool colours.",
+    categoryId: "color",
+    sectionId: null,
+  };
+  const logo = {
+    label: "Logos · Concept",
+    text: "The logo is the beacon of the brand.",
+    categoryId: "logos",
+    sectionId: "concept",
+  };
+  let calls = 0;
+  const plain = await resolveAssistant([colour, logo], [], "colores de marca", async () => {
+    calls += 1;
+    return { answer: "from the model", covered: true, labels: [colour.label] };
+  });
+  assert.equal(calls, 0);
+  assert.match(plain.sources[0]?.text ?? "", /Pea/);
+  assert.equal(plain.sources[0]?.label, colour.label);
+
+  const missed = await resolveAssistant([colour], [], "horario del submarino cuantico", async () => {
+    calls += 1;
+    return { answer: "Eso no está en las páginas.", covered: false, labels: [] };
+  });
+  assert.equal(calls, 1);
+  assert.equal(missed.answer, "Eso no está en las páginas.");
+  assert.equal(missed.sources.length, 0);
+
+  const failed = await resolveAssistant([colour], [], "horario del submarino cuantico", async () => {
+    throw new Error("offline");
+  });
+  assert.match(failed.answer, /isn't written/i);
+  assert.equal(readModelAnswer('```json\n{"answer":"Pea leads.","covered":true,"labels":["Color · Introduction"]}\n```')?.answer, "Pea leads.");
+});
+
+test("the assistant route asks the model only after the pages miss", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tfhub-assistant-model-"));
+  const databasePath = path.join(directory, "hub.sqlite");
+  runMigrations(databasePath, path.resolve(import.meta.dirname, "../../../packages/db/migrations"));
+  const { db, sqlite } = createSqliteDatabase(databasePath);
+  await seedSampleBrand(db);
+  const calls: string[] = [];
+  const app = buildApp({
+    sqlite,
+    db,
+    storage: createFileStorage("local", path.join(directory, "storage")),
+    webOrigin: "http://127.0.0.1:5173",
+    cookieSecure: false,
+    complete: async (input) => {
+      calls.push(input.message);
+      return {
+        answer: "Las páginas no cubren esa pregunta.",
+        covered: true,
+        labels: input.excerpts[0] ? [input.excerpts[0].label] : [],
+      };
+    },
+  });
+
+  try {
+    await ensureAdmin(db, {
+      email: "admin@example.com",
+      name: "Admin",
+      passwordHash: await hashPassword("sample-password"),
+    });
+    const login = await app.inject({
+      method: "POST",
+      url: "/api/admin/session",
+      payload: { email: "admin@example.com", password: "sample-password" },
+    });
+    const setCookie = login.headers["set-cookie"];
+    const session = ((Array.isArray(setCookie) ? setCookie[0] : setCookie) ?? "").split(";")[0] ?? "";
+    const categories = await app.inject({
+      method: "GET",
+      url: "/api/admin/categories",
+      headers: { cookie: session },
+    });
+    const logos = (categories.json() as { id: string; name: string }[]).find((category) => category.name === "Logos");
+    assert.ok(logos);
+    assert.equal((await app.inject({
+      method: "PUT",
+      url: "/api/admin/categories/" + logos.id + "/page",
+      headers: { cookie: session },
+      payload: {
+        intro: "The hero colour is Pea.",
+        sections: [{ id: "concept", title: "Concept", kind: "text", body: "Pea leads the brand colour story." }],
+      },
+    })).statusCode, 200);
+
+    const known = await app.inject({
+      method: "POST",
+      url: "/api/library/assistant",
+      payload: { message: "What is the hero colour?" },
+    });
+    assert.match(replyText(known.json()), /Pea/);
+    assert.equal(calls.length, 0);
+
+    const missing = await app.inject({
+      method: "POST",
+      url: "/api/library/assistant",
+      payload: { message: "quantum submarine schedule" },
+    });
+    assert.equal(calls.length, 1);
+    assert.match(replyText(missing.json()), /no cubren/i);
   } finally {
     await app.close();
     sqlite.close();

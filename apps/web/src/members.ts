@@ -18,7 +18,7 @@ const BRAND_ORDER = [
   "Michela Santoro",
 ];
 
-const COLORS = ["#00665A", "#05C15C", "#332D80", "#F16601", "#80293F", "#0096FF", "#934500", "#56D0FF"];
+const COLORS = ["#00665A", "#05C15C", "#332D80", "#F17401", "#80293F", "#0096FF", "#963E02", "#56D0FF"];
 
 export function memberInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
