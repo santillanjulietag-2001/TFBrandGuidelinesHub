@@ -189,6 +189,23 @@ test("an admin can sign in, reorder categories, and create an asset", async () =
     assert.equal(renamedAsset.json().file.originalName, "Primary mark.txt");
     assert.equal(renamedAsset.json().featured, false);
 
+    const displayName = await app.inject({
+      method: "PATCH",
+      url: "/api/admin/assets/" + assetId + "/name",
+      headers: { cookie: session },
+      payload: { name: "Primary mark" },
+    });
+    assert.equal(displayName.statusCode, 200);
+    assert.equal(displayName.json().name, "Primary mark");
+    assert.equal(displayName.json().file.originalName, "Primary mark.txt");
+    const restoredName = await app.inject({
+      method: "PATCH",
+      url: "/api/admin/assets/" + assetId + "/name",
+      headers: { cookie: session },
+      payload: { name: "Primary mark.txt" },
+    });
+    assert.equal(restoredName.statusCode, 200);
+
     const favorite = await app.inject({
       method: "PATCH",
       url: "/api/admin/assets/" + assetId + "/featured",

@@ -95,6 +95,7 @@ import { searchIndex } from "../search-index.ts";
 import type { FileStorage, StoredObjectInfo } from "../storage/file-storage.ts";
 
 const failedLogins = new Map<string, { count: number; resetAt: number }>();
+const pageBodyLimit = 32 * 1024 * 1024;
 
 function presentUser(user: { id: string; email: string; name: string; role?: string; team?: string }) {
   return {
@@ -1099,7 +1100,7 @@ export function registerAdminRoutes(
     return { document };
   });
 
-  app.put("/api/admin/categories/:id/page", async (request, reply) => {
+  app.put("/api/admin/categories/:id/page", { bodyLimit: pageBodyLimit }, async (request, reply) => {
     const user = await requireUser(request, reply, options);
     const categoryId = (request.params as { id: string }).id;
     if (!user || !(await categoryExists(options.db, categoryId))) {
@@ -1123,7 +1124,7 @@ export function registerAdminRoutes(
     return { document: document ?? body.data };
   });
 
-  app.post("/api/admin/categories/:id/sections/move", async (request, reply) => {
+  app.post("/api/admin/categories/:id/sections/move", { bodyLimit: pageBodyLimit }, async (request, reply) => {
     const user = await requireUser(request, reply, options);
     const fromCategoryId = (request.params as { id: string }).id;
     if (!user) {

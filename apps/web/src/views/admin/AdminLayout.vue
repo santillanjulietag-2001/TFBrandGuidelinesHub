@@ -1,9 +1,9 @@
 <script setup lang="ts">
+import { placeSectionDrop, sectionRows } from "@tfhub/shared";
 import { storeToRefs } from "pinia";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { sectionInsertIndex, selectSections } from "../../section-selection";
-import { placeSectionDrop, sectionRows } from "@tfhub/shared";
 import { adminSidebarMax, adminSidebarMin, clampAdminSidebarWidth, storedAdminSidebarWidth } from "../../sidebar-width";
 import { useCategoriesStore, type LibraryCategory, type PageSectionLink } from "../../stores/categories";
 import { useSessionStore } from "../../stores/session";
@@ -45,6 +45,7 @@ let resizeOrigin: { x: number; width: number } | null = null;
 let savingRename = false;
 let savingSectionRename = false;
 let renameOpenedAt = 0;
+let sectionClickTimer = 0;
 
 function readSidebarPreferred(): number {
   try {
@@ -443,17 +444,27 @@ function selectAllSections(categoryId: string): void {
 }
 
 function onSectionClick(categoryId: string, sectionId: string, event: MouseEvent): void {
-  if (event.detail > 1) {
-    return;
-  }
   if (event.shiftKey || event.metaKey || event.ctrlKey) {
+    window.clearTimeout(sectionClickTimer);
+    sectionClickTimer = 0;
     toggleSection(categoryId, sectionId, event);
     return;
   }
-  void openSection(categoryId, sectionId);
+  if (event.detail > 1) {
+    window.clearTimeout(sectionClickTimer);
+    sectionClickTimer = 0;
+    return;
+  }
+  window.clearTimeout(sectionClickTimer);
+  sectionClickTimer = window.setTimeout(() => {
+    sectionClickTimer = 0;
+    void openSection(categoryId, sectionId);
+  }, 220);
 }
 
 function startSectionRename(categoryId: string, section: { id: string; title: string }): void {
+  window.clearTimeout(sectionClickTimer);
+  sectionClickTimer = 0;
   creating.value = false;
   menuId.value = "";
   editingId.value = "";
@@ -912,7 +923,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-zinc-50 text-zinc-900">
+  <div
+    class="min-h-screen bg-zinc-50 text-zinc-900"
+    :style="{ '--admin-sidebar-width': sidebarWidth + 'px' }"
+  >
     <header
       v-if="!assetBrowser"
       class="sticky top-0 z-30 flex items-center gap-3 border-b border-zinc-200 bg-white px-4 py-3"
@@ -924,9 +938,8 @@ onBeforeUnmount(() => {
     </header>
     <div class="md:flex">
     <aside
-      class="admin-sidebar relative flex w-full shrink-0 flex-col border-b border-zinc-200 bg-white md:sticky md:border-b-0 md:border-r"
+      class="admin-sidebar relative z-30 flex w-full shrink-0 flex-col border-b border-zinc-200 bg-white md:sticky md:border-b-0 md:border-r"
       :class="assetBrowser ? 'md:top-0 md:h-screen' : 'md:top-16 md:h-[calc(100vh-4rem)]'"
-      :style="{ '--admin-sidebar-width': sidebarWidth + 'px' }"
       @keydown="onSectionKeydown"
     >
       <div
@@ -956,6 +969,26 @@ onBeforeUnmount(() => {
           to="/library"
         >
           User view
+          <svg
+            class="h-4 w-4 text-zinc-400"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M4 8h8M8.5 4.5 12 8l-3.5 3.5"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </router-link>
+        <router-link
+          class="mt-2 flex items-center justify-between rounded-lg border border-zinc-200 px-3 py-2 text-sm font-medium text-squid hover:bg-parsnip"
+          to="/"
+        >
+          Hub
           <svg
             class="h-4 w-4 text-zinc-400"
             viewBox="0 0 16 16"

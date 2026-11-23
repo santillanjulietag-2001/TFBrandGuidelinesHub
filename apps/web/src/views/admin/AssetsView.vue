@@ -19,6 +19,7 @@ import { archivePath, downloadExtensionLabel, packedFilePath, packedFiles, packe
 import { presentAssetTypes } from "../../file-kind-tone";
 import { inlineFileSrc, isPreviewImage } from "../../file-url";
 import { useFileLayout } from "../../file-layout";
+import { selectSections } from "../../section-selection";
 import { assetByMember, creatorName, sortMembers, type WorkspaceMember } from "../../members";
 import { useCategoriesStore, type LibraryCategory } from "../../stores/categories";
 import { useSessionStore } from "../../stores/session";
@@ -77,6 +78,10 @@ function measureChrome(): void {
   headingHeight.value = heading.value?.offsetHeight ?? 0;
 }
 const copiedKey = ref("");
+const selectedAssetIds = ref<string[]>([]);
+const assetSelectionAnchor = ref("");
+const deletingAssets = ref(false);
+const actionProgress = ref("");
 const openAsset = ref<Asset | null>(null);
 const duplicatingAsset = ref(false);
 const uploadChoice = ref(false);
@@ -125,6 +130,7 @@ watch(folderId, () => {
   subcategory.value = "all";
   previewing.value = false;
   openAsset.value = null;
+  clearAssetSelection();
   void nextTick(measureChrome);
 });
 
@@ -174,7 +180,19 @@ const orderedFolders = computed(() => {
   return ordered;
 });
 
-const groups = computed(() => groupRows(visible.value, sort.value));
+const selectedAssets = computed(() => {
+  const byId = new Map(assets.value.map((asset) => [asset.id, asset]));
+  return selectedAssetIds.value.flatMap((id) => {
+    const asset = byId.get(id);
+    return asset ? [asset] : [];
+  });
+});
+
+watch(previewing, (active) => {
+  if (active) {
+    clearAssetSelection();
+  }
+});
 
 const stakeholderAssets = computed(() =>
   assets.value
@@ -192,23 +210,26 @@ const stakeholderGroups = computed(() => {
 });
 
 const subcategoryChoices = computed(() => {
+  const visibleIds = new Set(assets.value.flatMap((asset) => (listedHere(asset) ? [asset.id] : [])));
+  const withAssets = (assetIds: string[]) => assetIds.some((id) => visibleIds.has(id));
   if (folderId.value) {
     const sections = pageSections.value ?? (library.outlines[folderId.value] ?? []).map((section) => ({
       id: section.id,
       title: section.title,
       assetIds: section.assetIds ?? [],
     }));
-    return sections.map((section) => ({
-      id: section.id,
-      label: section.title,
-      assetIds: section.assetIds,
-    }));
+    return sections.flatMap((section) => (
+      withAssets(section.assetIds)
+        ? [{ id: section.id, label: section.title, assetIds: section.assetIds }]
+        : []
+    ));
   }
-  return orderedFolders.value.flatMap((category) => (library.outlines[category.id] ?? []).map((section) => ({
-    id: category.id + ":" + section.id,
-    label: category.name + " / " + section.title,
-    assetIds: section.assetIds ?? [],
-  })));
+  return orderedFolders.value.flatMap((category) => (library.outlines[category.id] ?? []).flatMap((section) => {
+    const assetIds = section.assetIds ?? [];
+    return withAssets(assetIds)
+      ? [{ id: category.id + ":" + section.id, label: category.name + " / " + section.title, assetIds }]
+      : [];
+  }));
 });
 
 watch(subcategoryChoices, (choices) => {
@@ -253,6 +274,23 @@ const visible = computed(() => {
     }
     return compareAssets(left, right, sort.value);
   });
+});
+
+const groups = computed(() => groupRows(visible.value, sort.value));
+const visibleAssetIds = computed(() => groups.value.flatMap((group) => group.assets.map((asset) => asset.id)));
+const allVisibleSelected = computed(() =>
+  visibleAssetIds.value.length > 0 && visibleAssetIds.value.every((id) => selectedAssetIds.value.includes(id)),
+);
+
+watch(visibleAssetIds, (ids) => {
+  const live = new Set(ids);
+  const next = selectedAssetIds.value.filter((id) => live.has(id));
+  if (next.length !== selectedAssetIds.value.length) {
+    selectedAssetIds.value = next;
+  }
+  if (!live.has(assetSelectionAnchor.value)) {
+    assetSelectionAnchor.value = next[0] ?? "";
+  }
 });
 
 const placedCount = computed(() => assets.value.filter((asset) => listedHere(asset)).length);
@@ -690,16 +728,48 @@ function dismissSaved(): void {
   void router.replace({ path: route.path, query: next });
 }
 
-function onEscape(event: KeyboardEvent): void {
-  if (event.key !== "Escape") {
+function editingField(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && Boolean(target.closest("input, textarea, select, [contenteditable='true']"));
+}
+
+function hasTextSelection(): boolean {
+  const selection = window.getSelection();
+  return Boolean(selection && !selection.isCollapsed && selection.toString().trim());
+}
+
+function onLibraryKey(event: KeyboardEvent): void {
+  if (event.key === "Escape") {
+    if (savedNotice.value) {
+      dismissSaved();
+      return;
+    }
+    const hadDialog = Boolean(openAsset.value || uploadChoice.value);
+    closePreview();
+    closeUpload();
+    if (!hadDialog) {
+      clearAssetSelection();
+    }
     return;
   }
-  if (savedNotice.value) {
-    dismissSaved();
+  if (previewing.value || editingField(event.target) || openAsset.value || uploadChoice.value || selectedAssetIds.value.length === 0) {
     return;
   }
-  closePreview();
-  closeUpload();
+  if (event.key === "Backspace" || event.key === "Delete") {
+    event.preventDefault();
+    void removeSelectedAssets();
+    return;
+  }
+  if (!event.metaKey && !event.ctrlKey) {
+    return;
+  }
+  const key = event.key.toLowerCase();
+  if (key === "c" && !hasTextSelection()) {
+    event.preventDefault();
+    void copySelectedAssets();
+  } else if (key === "d") {
+    event.preventDefault();
+    void duplicateSelectedAssets();
+  }
 }
 
 function folderKindOf(id: string): "color" | "" {
@@ -968,44 +1038,191 @@ function downloadFont(asset: Asset, font: FontStyle): void {
   }]);
 }
 
-async function duplicateAsset(asset: Asset): Promise<void> {
-  if (duplicatingAsset.value) {
+function isAssetSelected(id: string): boolean {
+  return selectedAssetIds.value.includes(id);
+}
+
+function selectionActsOn(asset: Asset): boolean {
+  return selectedAssets.value.length > 1 && selectedAssets.value.some((item) => item.id === asset.id);
+}
+
+function clearAssetSelection(): void {
+  selectedAssetIds.value = [];
+  assetSelectionAnchor.value = "";
+}
+
+function toggleAssetSelection(id: string, event: MouseEvent): void {
+  event.preventDefault();
+  const next = selectSections(
+    { categoryId: "assets", ids: selectedAssetIds.value, anchorId: assetSelectionAnchor.value },
+    "assets",
+    id,
+    visibleAssetIds.value,
+    event.shiftKey,
+  );
+  selectedAssetIds.value = next.ids;
+  assetSelectionAnchor.value = next.anchorId;
+}
+
+function selectAllVisibleAssets(): void {
+  selectedAssetIds.value = visibleAssetIds.value.slice();
+  assetSelectionAnchor.value = selectedAssetIds.value[0] ?? "";
+}
+
+function onAssetOpen(asset: Asset, event: MouseEvent): void {
+  if (!previewing.value && (event.shiftKey || event.metaKey || event.ctrlKey)) {
+    event.preventDefault();
+    toggleAssetSelection(asset.id, event);
+    return;
+  }
+  if (previewing.value) {
+    openReader(asset);
+    return;
+  }
+  openCard(asset);
+}
+
+function assetActionTargets(list: Asset[]): Asset[] {
+  const ids = new Set(list.map((asset) => asset.id));
+  return list.filter((asset) => {
+    const palette = asset.palette;
+    return palette?.role !== "member" || !ids.has(palette.groupId);
+  });
+}
+
+function assetClipboardText(asset: Asset): string {
+  const name = displayName(asset);
+  const snippet = embedSnippetOf(asset);
+  if (snippet) {
+    return name + "\n" + snippet;
+  }
+  if (asset.link) {
+    return name + "\n" + asset.link;
+  }
+  return name;
+}
+
+function removalLabel(list: Asset[]): string {
+  const asset = list[0];
+  if (list.length === 1 && asset) {
+    const label = asset.palette?.role === "group" ? displayName(asset) + " and its colors" : displayName(asset);
+    return 'Delete "' + label + '"? It leaves the library and stays in Deleted assets, where you can restore it.';
+  }
+  const colors = list.some((item) => item.palette?.role === "group");
+  return "Delete " + list.length + " assets" + (colors ? " and their colors" : "") + "? They leave the library and stay in Deleted assets, where you can restore them.";
+}
+
+function dropAssets(ids: Set<string>): void {
+  assets.value = assets.value.filter((item) => !ids.has(item.id));
+  if (openAsset.value && ids.has(openAsset.value.id)) {
+    openAsset.value = null;
+  }
+}
+
+async function duplicateAssets(list: Asset[]): Promise<void> {
+  const targets = assetActionTargets(list);
+  if (duplicatingAsset.value || deletingAssets.value || targets.length === 0) {
     return;
   }
   duplicatingAsset.value = true;
   error.value = "";
+  const created: Asset[] = [];
+  const pending = targets.slice();
+  let finished = 0;
   try {
-    const created = await api<{ asset: Asset; members: Asset[] }>("/api/admin/assets/" + asset.id + "/duplicate", {
-      method: "POST",
-    });
-    const added = [created.asset, ...created.members];
-    const ids = new Set(added.map((item) => item.id));
-    assets.value = [...added, ...assets.value.filter((item) => !ids.has(item.id))];
+    for (const asset of targets) {
+      actionProgress.value = targets.length === 1 ? "Duplicating…" : "Duplicating " + (finished + 1) + " of " + targets.length + "…";
+      const result = await api<{ asset: Asset; members: Asset[] }>("/api/admin/assets/" + asset.id + "/duplicate", {
+        method: "POST",
+      });
+      created.push(result.asset, ...result.members);
+      pending.shift();
+      finished += 1;
+    }
+    const ids = new Set(created.map((item) => item.id));
+    assets.value = [...created, ...assets.value.filter((item) => !ids.has(item.id))];
     openAsset.value = null;
+    clearAssetSelection();
   } catch (caught) {
+    if (created.length > 0) {
+      const ids = new Set(created.map((item) => item.id));
+      assets.value = [...created, ...assets.value.filter((item) => !ids.has(item.id))];
+    }
+    selectedAssetIds.value = pending.map((item) => item.id);
+    assetSelectionAnchor.value = pending[0]?.id ?? "";
     error.value = caught instanceof Error ? caught.message : "Could not duplicate the asset.";
   } finally {
     duplicatingAsset.value = false;
+    actionProgress.value = "";
+  }
+}
+
+async function duplicateAsset(asset: Asset): Promise<void> {
+  await duplicateAssets([asset]);
+}
+
+async function duplicateSelectedAssets(): Promise<void> {
+  await duplicateAssets(selectedAssets.value);
+}
+
+async function copySelectedAssets(): Promise<void> {
+  const list = selectedAssets.value;
+  if (list.length === 0) {
+    return;
+  }
+  const key = "assets:selection";
+  try {
+    await writeClipboard(list.map((asset) => assetClipboardText(asset)).join("\n\n"));
+    copiedKey.value = key;
+    window.setTimeout(() => {
+      if (copiedKey.value === key) {
+        copiedKey.value = "";
+      }
+    }, 1500);
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : "Could not copy the selection.";
+  }
+}
+
+async function deleteAssets(list: Asset[]): Promise<void> {
+  const targets = assetActionTargets(list);
+  if (deletingAssets.value || duplicatingAsset.value || targets.length === 0) {
+    return;
+  }
+  if (!window.confirm(removalLabel(targets))) {
+    return;
+  }
+  deletingAssets.value = true;
+  error.value = "";
+  let finished = 0;
+  try {
+    for (const asset of targets) {
+      if (!assets.value.some((item) => item.id === asset.id)) {
+        finished += 1;
+        continue;
+      }
+      actionProgress.value = targets.length === 1 ? "Deleting…" : "Deleting " + (finished + 1) + " of " + targets.length + "…";
+      await api("/api/admin/assets/" + asset.id, { method: "DELETE" });
+      const memberIds = asset.palette?.role === "group" ? asset.palette.memberIds : [];
+      dropAssets(new Set([asset.id, ...memberIds]));
+      finished += 1;
+    }
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : "Could not delete the asset.";
+  } finally {
+    deletingAssets.value = false;
+    actionProgress.value = "";
   }
 }
 
 async function removeAsset(asset: Asset): Promise<void> {
-  const label = asset.palette?.role === "group" ? displayName(asset) + " and its colors" : displayName(asset);
-  if (!window.confirm('Delete "' + label + '"? It leaves the library and stays in Deleted assets, where you can restore it.')) {
-    return;
-  }
-  error.value = "";
-  try {
-    await api("/api/admin/assets/" + asset.id, { method: "DELETE" });
-    const memberIds = asset.palette?.role === "group" ? asset.palette.memberIds : [];
-    const removed = new Set([asset.id, ...memberIds]);
-    assets.value = assets.value.filter((item) => !removed.has(item.id));
-    if (openAsset.value && removed.has(openAsset.value.id)) {
-      openAsset.value = null;
-    }
-  } catch (caught) {
-    error.value = caught instanceof Error ? caught.message : "Could not delete the asset.";
-  }
+  const chosen = selectedAssets.value;
+  const list = chosen.length > 1 && chosen.some((item) => item.id === asset.id) ? chosen : [asset];
+  await deleteAssets(list);
+}
+
+async function removeSelectedAssets(): Promise<void> {
+  await deleteAssets(selectedAssets.value);
 }
 
 watch(simplifiedView, () => {
@@ -1074,7 +1291,7 @@ async function stopShare(): Promise<void> {
 }
 
 onMounted(async () => {
-  window.addEventListener("keydown", onEscape);
+  window.addEventListener("keydown", onLibraryKey);
   window.addEventListener("resize", measureChrome);
   await nextTick();
   measureChrome();
@@ -1094,7 +1311,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onEscape);
+  window.removeEventListener("keydown", onLibraryKey);
   window.removeEventListener("resize", measureChrome);
 });
 </script>
@@ -1463,14 +1680,73 @@ onBeforeUnmount(() => {
           >
             Assets
           </h2>
-          <p
-            class="text-sm text-zinc-500"
+          <div
+            class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-zinc-500"
             :class="previewing ? 'mt-1' : ''"
           >
-            Showing {{ visible.length }} {{ simplifiedView ? (visible.length === 1 ? "simplified asset" : "simplified assets") : draftsView ? (visible.length === 1 ? "draft" : "drafts") : (visible.length === 1 ? "asset" : "assets") }}
-          </p>
+            <p>
+              Showing {{ visible.length }} {{ simplifiedView ? (visible.length === 1 ? "simplified asset" : "simplified assets") : draftsView ? (visible.length === 1 ? "draft" : "drafts") : (visible.length === 1 ? "asset" : "assets") }}
+            </p>
+            <button
+              v-if="!previewing && visible.length"
+              class="font-medium text-zinc-700 underline-offset-2 hover:underline"
+              type="button"
+              @click="allVisibleSelected ? clearAssetSelection() : selectAllVisibleAssets()"
+            >
+              {{ allVisibleSelected ? "Clear selection" : "Select all" }}
+            </button>
+          </div>
         </div>
         <FileLayoutToggle />
+      </div>
+      <div
+        v-if="!previewing && selectedAssets.length"
+        class="sticky z-10 mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200 bg-white px-3 py-2 shadow-sm"
+        :style="{ top: (chromeTop + headingHeight + 8) + 'px' }"
+        role="toolbar"
+        aria-label="Selected assets"
+        data-asset-selection
+      >
+        <span class="text-sm font-medium text-zinc-700">
+          {{ actionProgress || (selectedAssets.length + " selected") }}
+        </span>
+        <span class="ml-auto flex flex-wrap items-center gap-1.5">
+          <button
+            class="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+            type="button"
+            title="Copy names and links"
+            :disabled="duplicatingAsset || deletingAssets"
+            @click="copySelectedAssets"
+          >
+            {{ copiedKey === "assets:selection" ? "Copied" : "Copy" }}
+          </button>
+          <button
+            class="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+            type="button"
+            title="Duplicate selected assets"
+            :disabled="duplicatingAsset || deletingAssets"
+            @click="duplicateSelectedAssets"
+          >
+            {{ duplicatingAsset ? "Duplicating…" : "Duplicate" }}
+          </button>
+          <button
+            class="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+            type="button"
+            title="Delete selected assets"
+            :disabled="duplicatingAsset || deletingAssets"
+            @click="removeSelectedAssets"
+          >
+            {{ deletingAssets ? "Deleting…" : "Delete" }}
+          </button>
+          <button
+            class="rounded-lg px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-100 disabled:opacity-50"
+            type="button"
+            :disabled="duplicatingAsset || deletingAssets"
+            @click="clearAssetSelection"
+          >
+            Clear
+          </button>
+        </span>
       </div>
 
     <NewAssetTile
@@ -1527,15 +1803,49 @@ onBeforeUnmount(() => {
         >
           <article
             :id="'asset-' + asset.id"
-            class="scroll-mt-36 rounded-xl border border-zinc-200 bg-white shadow-sm"
-            :class="[layout === 'list' ? 'flex items-start gap-3 p-2' : 'overflow-hidden', foundId === asset.id ? 'ring-2 ring-mint' : '']"
+            class="relative scroll-mt-36 rounded-xl border bg-white shadow-sm"
+            :class="[
+              layout === 'list' ? 'flex items-start gap-3 p-2' : 'overflow-hidden',
+              isAssetSelected(asset.id) ? 'border-squid ring-2 ring-squid' : foundId === asset.id ? 'border-zinc-200 ring-2 ring-mint' : 'border-zinc-200',
+            ]"
           >
+            <button
+              v-if="!previewing"
+              class="grid h-5 w-5 place-items-center rounded border shadow-sm"
+              :class="[
+                isAssetSelected(asset.id) ? 'border-squid bg-squid text-white' : 'border-zinc-300 bg-white',
+                layout === 'list' ? 'absolute left-3 top-3 z-10' : 'absolute left-2 top-2 z-10',
+              ]"
+              type="button"
+              role="checkbox"
+              :aria-checked="isAssetSelected(asset.id)"
+              :aria-label="'Select ' + displayName(asset)"
+              title="Select. Shift-click selects a range."
+              @mousedown.prevent
+              @click.stop="toggleAssetSelection(asset.id, $event)"
+            >
+              <svg
+                v-if="isAssetSelected(asset.id)"
+                class="h-3 w-3"
+                viewBox="0 0 12 12"
+                aria-hidden="true"
+              >
+                <path
+                  d="M2.2 6.2 4.7 8.6 9.8 3.4"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
             <component
               :is="previewing || asset.palette?.role === 'group' ? 'button' : 'router-link'"
               class="text-left"
               :class="layout === 'list' ? 'shrink-0' : 'block w-full'"
               v-bind="previewing || asset.palette?.role === 'group' ? { type: 'button', 'aria-label': displayName(asset) } : { to: '/admin/assets/' + asset.id }"
-              @click="previewing ? openReader(asset) : openCard(asset)"
+              @click="onAssetOpen(asset, $event)"
             >
               <div
                 class="relative flex items-center justify-center overflow-hidden bg-zinc-100"
@@ -1689,10 +1999,11 @@ onBeforeUnmount(() => {
                   </button>
                   <button
                     v-if="!previewing"
-                    class="rounded-md p-1.5 text-zinc-500 hover:bg-red-50 hover:text-red-700"
+                    class="rounded-md p-1.5 text-zinc-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-40"
                     type="button"
-                    aria-label="Delete"
-                    title="Delete"
+                    :aria-label="selectionActsOn(asset) ? 'Delete selected' : 'Delete'"
+                    :title="selectionActsOn(asset) ? 'Delete selected' : 'Delete'"
+                    :disabled="deletingAssets || duplicatingAsset"
                     @click="removeAsset(asset)"
                   >
                     <svg

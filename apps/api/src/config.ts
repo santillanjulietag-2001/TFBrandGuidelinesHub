@@ -17,6 +17,7 @@ export type AppConfig = {
   apiHost: string;
   apiPort: number;
   webOrigin: string;
+  webRoot: string;
   cookieSecure: boolean;
   adminEmail: string;
   adminName: string;
@@ -34,15 +35,47 @@ function assertOutsidePublicWeb(repoRoot: string, targetPath: string, label: str
   }
 }
 
+function readPort(env: NodeJS.ProcessEnv): number {
+  const raw = env.PORT ?? env.API_PORT ?? "3001";
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("PORT must be a whole number from 1 to 65535.");
+  }
+  return port;
+}
+
+function readWebOrigin(env: NodeJS.ProcessEnv): string {
+  const configured = env.WEB_ORIGIN?.trim();
+  if (configured) {
+    return configured;
+  }
+  const domain = env.RAILWAY_PUBLIC_DOMAIN?.trim();
+  if (domain) {
+    return "https://" + domain;
+  }
+  return "http://127.0.0.1:5173";
+}
+
 export function readConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const repoRoot = findRepoRoot(import.meta.dirname);
   const databaseDriver = databaseDriverSchema.parse(env.DATABASE_DRIVER ?? "sqlite");
   const storageDriver = storageDriverSchema.parse(env.STORAGE_DRIVER ?? "local");
-  const databasePath = path.resolve(repoRoot, env.DATABASE_PATH ?? "data/hub.sqlite");
-  const storagePath = path.resolve(repoRoot, env.STORAGE_PATH ?? "data/storage");
+  const volume = env.RAILWAY_VOLUME_MOUNT_PATH?.trim() ?? "";
+  const databasePath = env.DATABASE_PATH
+    ? path.resolve(repoRoot, env.DATABASE_PATH)
+    : volume
+      ? path.join(volume, "hub.sqlite")
+      : path.resolve(repoRoot, "data/hub.sqlite");
+  const storagePath = env.STORAGE_PATH
+    ? path.resolve(repoRoot, env.STORAGE_PATH)
+    : volume
+      ? path.join(volume, "storage")
+      : path.resolve(repoRoot, "data/storage");
 
   assertOutsidePublicWeb(repoRoot, databasePath, "DATABASE_PATH");
   assertOutsidePublicWeb(repoRoot, storagePath, "STORAGE_PATH");
+
+  const railwayDomain = Boolean(env.RAILWAY_PUBLIC_DOMAIN?.trim());
 
   return {
     repoRoot,
@@ -50,10 +83,11 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     databasePath,
     storageDriver,
     storagePath,
-    apiHost: env.API_HOST ?? "127.0.0.1",
-    apiPort: Number(env.API_PORT ?? 3001),
-    webOrigin: env.WEB_ORIGIN ?? "http://127.0.0.1:5173",
-    cookieSecure: env.COOKIE_SECURE === "true",
+    apiHost: env.API_HOST ?? (env.PORT ? "0.0.0.0" : "127.0.0.1"),
+    apiPort: readPort(env),
+    webOrigin: readWebOrigin(env),
+    webRoot: env.WEB_ROOT?.trim() ? path.resolve(env.WEB_ROOT.trim()) : "",
+    cookieSecure: env.COOKIE_SECURE === "true" || (env.COOKIE_SECURE !== "false" && railwayDomain),
     adminEmail: env.ADMIN_EMAIL?.trim() || "admin@example.com",
     adminName: env.ADMIN_NAME?.trim() || "Julieta Santillan",
     adminPassword: env.ADMIN_PASSWORD ?? "",

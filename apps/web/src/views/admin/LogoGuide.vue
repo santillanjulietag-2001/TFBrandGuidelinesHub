@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BRAND_GUIDELINE_PAGES, embedCode, filesForBlock, imagesForBlock, layoutBlocks, normalizeAssetLink, releaseSection, reorderWithinLevel, sectionParentId, sectionRows, type GuidelineBlock } from "@tfhub/shared";
+import { BRAND_GUIDELINE_PAGES, embedCode, filesForBlock, imagesForBlock, layoutBlocks, normalizeAssetLink, releaseSection, reorderWithinLevel, sectionArrangementKey, sectionParentId, sectionRows, sectionsInArrangement, type GuidelineBlock, type PictureDisplaySize } from "@tfhub/shared";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { api, uploadFile } from "../../api";
@@ -8,21 +8,24 @@ import ColorCombinationCard from "../../components/ColorCombinationCard.vue";
 import FileGroupTabs from "../../components/FileGroupTabs.vue";
 import FileKindMark from "../../components/FileKindMark.vue";
 import ImageLightbox from "../../components/ImageLightbox.vue";
+import PictureTile from "../../components/PictureTile.vue";
 import PdfPreview from "../../components/PdfPreview.vue";
 import RichText from "../../components/RichText.vue";
 import RichTextEditor from "../../components/RichTextEditor.vue";
 import SwatchStrip from "../../components/SwatchStrip.vue";
 import { beginDownload, fileExtension, isPdfFile, openDownload, type DownloadFile } from "../../download";
 import { archivePath, downloadExtensionLabel, packedFilePath, packedFiles, zipFileName, type PackedFile } from "../../pack";
-import { filesForTab, tabsForFiles } from "../../file-groups";
+import { ensureTypeTab, filesForTab, MAX_FILE_TABS, tabsForFiles } from "../../file-groups";
 import { inlineFileSrc, isPreviewImage } from "../../file-url";
+import { canAddSectionImage, copiedPictureDisplaySize, copiedPictureFile, onCopiedPicture, picturePasteFile, storeCopiedPicture } from "../../picture-clipboard";
 import { pictureDropSlot, placePicture } from "../../picture-order";
+import { pictureDisplaySize, pictureDisplaySizes, pictureSizeLabel, pictureSizeNote } from "../../picture-size";
 import { duplicateSectionContent, renameSectionTitle } from "../../section-copy";
 import { canPickLibraryAsset, libraryPickHaystack } from "../../library-pick";
 import { omitRichBlocks } from "../../rich-text";
 import { useCategoriesStore } from "../../stores/categories";
 
-type PageImage = { id: string; storageKey: string; originalName: string; contentType: string; blockId?: string };
+type PageImage = { id: string; storageKey: string; originalName: string; contentType: string; blockId?: string; displaySize?: PictureDisplaySize };
 type ColorValue = { label: string; value: string };
 type FontStyle = { id: string; style: string; file: { originalName: string; contentType: string; sizeBytes: number } | null };
 type PageFile = {
@@ -102,6 +105,9 @@ const nameDraft = ref("");
 let savingName = false;
 const draft = ref<PageDocument>(blankPage());
 const saved = ref<PageDocument | null>(null);
+const storedArrangement = ref("");
+let pageEpoch = 0;
+let savingWaiters: (() => void)[] = [];
 const removedOnPage = new Set<string>();
 const pickerSectionId = ref("");
 const pickerBlockId = ref("");
@@ -123,7 +129,12 @@ const draggedImage = ref<{ sectionId: string; imageId: string } | null>(null);
 const pictureOrderDrop = ref<{ sectionId: string; blockId: string; imageId: string; position: "before" | "after" } | null>(null);
 const dropTargetId = ref("");
 const draggedBlock = ref<{ sectionId: string; blockId: string } | null>(null);
-const draggedFile = ref<{ sectionId: string; fileId: string } | null>(null);
+const draggedFile = ref<{ sectionId: string; fileId: string; fileIds: string[] } | null>(null);
+const selectedFileIds = ref<string[]>([]);
+const renamingFileId = ref("");
+const renamingFileDraft = ref("");
+let selectionAnchor = "";
+let renameLocked = false;
 const blockDrop = ref<{ sectionId: string; blockId: string; position: "before" | "after" } | null>(null);
 let draggedBlockEl: HTMLElement | null = null;
 let draggedFileEl: HTMLElement | null = null;
@@ -135,6 +146,17 @@ const pictureDropId = ref("");
 const pictureHoverId = ref("");
 const pictureHoverBlockId = ref("");
 const pictureBusyId = ref("");
+const copiedPictureName = ref(copiedPictureFile()?.name ?? "");
+const copyingImageId = ref("");
+const copiedImageId = ref("");
+let copiedImageTimer = 0;
+let stopCopiedPicture = (): void => {};
+const pictureSizeQueue = ref<{ sectionId: string; imageId: string }[]>([]);
+const pictureSizeChoice = ref<PictureDisplaySize>("large");
+const pictureSizeSaving = ref(false);
+const pictureSizeTotal = ref(0);
+const pictureSizeStep = ref(1);
+const pictureSizeDialog = ref<HTMLElement | null>(null);
 const assetDropId = ref("");
 const assetHoverId = ref("");
 const assetHoverBlockId = ref("");
@@ -192,6 +214,9 @@ watch(() => props.folderId, () => {
   renaming.value = false;
   nameDraft.value = "";
   pickerSectionId.value = "";
+  selectedFileIds.value = [];
+  selectionAnchor = "";
+  renamingFileId.value = "";
   bindPage();
   void loadPage();
 });
@@ -244,6 +269,7 @@ watch(
       }
       return [section];
     });
+    syncSavedArrangement();
   },
 );
 
@@ -264,13 +290,18 @@ onMounted(() => {
   bindPage();
   void loadPage();
   void loadLibrary();
+  stopCopiedPicture = onCopiedPicture(() => {
+    copiedPictureName.value = copiedPictureFile()?.name ?? "";
+  });
   window.addEventListener("paste", onWindowPaste);
   window.addEventListener("keydown", onPreviewKey);
 });
 
 onBeforeUnmount(() => {
   detachPage();
+  stopCopiedPicture();
   window.clearTimeout(savedNoticeTimer);
+  window.clearTimeout(copiedImageTimer);
   window.removeEventListener("paste", onWindowPaste);
   window.removeEventListener("keydown", onPreviewKey);
   emit("editing", false);
@@ -352,6 +383,7 @@ function noteRemoved(ids: string[]): void {
     }
   }
   publishOutline();
+  storedArrangement.value = sectionArrangementKey(draft.value.sections);
 }
 
 function adoptPage(page: PageDocument): void {
@@ -458,19 +490,23 @@ function bindPage(): void {
     exportSections,
     receiveSections,
     renameSection: renameFromSidebar,
+    arrangeSections: arrangeFromSidebar,
   });
 }
 
 function loadPage(): Promise<void> {
   const folderId = props.folderId;
+  const epoch = pageEpoch;
   const run = (async () => {
     try {
       const page = await api<{ document: PageDocument | null }>("/api/admin/categories/" + folderId + "/page");
-      if (folderId !== props.folderId) {
+      if (epoch !== pageEpoch || folderId !== props.folderId) {
         return;
       }
       saved.value = page.document ? normalize(page.document) : null;
       adoptPage(normalize(copyPage(saved.value ?? startingPage())));
+      storedArrangement.value = sectionArrangementKey(draft.value.sections);
+      publishOutline();
       await revealSection();
       emit("created");
     } catch (caught) {
@@ -481,6 +517,130 @@ function loadPage(): Promise<void> {
   })();
   pageLoad = run;
   return run;
+}
+
+function finishSaving(): void {
+  saving.value = false;
+  const waiters = savingWaiters;
+  savingWaiters = [];
+  for (const resolve of waiters) {
+    resolve();
+  }
+}
+
+function waitUntilSaved(): Promise<void> {
+  if (!saving.value) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    savingWaiters.push(resolve);
+  });
+}
+
+function syncSavedArrangement(): void {
+  if (!saved.value) {
+    return;
+  }
+  const next = sectionsInArrangement(saved.value.sections, draft.value.sections);
+  if (!next) {
+    return;
+  }
+  saved.value = { ...saved.value, sections: next };
+}
+
+async function writeArrangementNow(folderId: string): Promise<boolean> {
+  const base = saved.value;
+  const arranged = base ? sectionsInArrangement(base.sections, draft.value.sections) : null;
+  if (!base || !arranged) {
+    return false;
+  }
+  if (sectionArrangementKey(arranged) === storedArrangement.value) {
+    return true;
+  }
+  const response = await api<{ document: PageDocument }>("/api/admin/categories/" + folderId + "/page", {
+    method: "PUT",
+    body: JSON.stringify(cleanPage({ ...base, sections: arranged })),
+  });
+  if (folderId !== props.folderId) {
+    return true;
+  }
+  const document = normalize(response.document);
+  saved.value = document;
+  storedArrangement.value = sectionArrangementKey(document.sections);
+  const aligned = sectionsInArrangement(draft.value.sections, document.sections);
+  if (aligned && sectionArrangementKey(aligned) !== sectionArrangementKey(draft.value.sections)) {
+    draft.value.sections = aligned;
+    syncSavedArrangement();
+    publishOutline();
+  }
+  return true;
+}
+
+async function persistArrangement(): Promise<boolean> {
+  const folderId = props.folderId;
+  await waitUntilSaved();
+  if (folderId !== props.folderId) {
+    return true;
+  }
+  if (sectionArrangementKey(draft.value.sections) === storedArrangement.value) {
+    return true;
+  }
+  if (!saved.value || !sectionsInArrangement(saved.value.sections, draft.value.sections)) {
+    await persist(false);
+    return folderId === props.folderId && error.value === "";
+  }
+  saving.value = true;
+  error.value = "";
+  try {
+    let guard = 0;
+    while (guard < 3 && sectionArrangementKey(draft.value.sections) !== storedArrangement.value) {
+      guard += 1;
+      const wrote = await writeArrangementNow(folderId);
+      if (!wrote) {
+        return false;
+      }
+    }
+    return true;
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : "The page could not be saved.";
+    return false;
+  } finally {
+    finishSaving();
+  }
+}
+
+async function commitArrangement(previous: PageSection[]): Promise<boolean> {
+  const folderId = props.folderId;
+  syncSavedArrangement();
+  publishOutline();
+  pageEpoch += 1;
+  const ok = await persistArrangement();
+  if (!ok && folderId === props.folderId) {
+    draft.value.sections = previous;
+    syncSavedArrangement();
+    publishOutline();
+    storedArrangement.value = sectionArrangementKey(draft.value.sections);
+  }
+  return ok || folderId !== props.folderId;
+}
+
+async function arrangeFromSidebar(placed: { id: string; parentId?: string }[]): Promise<"done" | "missing" | "failed"> {
+  await pageLoad;
+  if (saving.value) {
+    error.value = "The page is still saving.";
+    return "failed";
+  }
+  const next = sectionsInArrangement(draft.value.sections, placed);
+  if (!next) {
+    return "missing";
+  }
+  if (sectionArrangementKey(next) === sectionArrangementKey(draft.value.sections)) {
+    return "done";
+  }
+  const previous = draft.value.sections.map((section) => ({ ...section }));
+  draft.value.sections = next;
+  const ok = await commitArrangement(previous);
+  return ok ? "done" : "failed";
 }
 
 async function exportSections(sectionIds: string[]): Promise<PageSection[] | "missing" | "failed"> {
@@ -681,6 +841,7 @@ async function openEditor(): Promise<void> {
   }
   editing.value = true;
   adoptPage(normalize(copyPage(saved.value ?? startingPage())));
+  publishOutline();
   if (folderKind.value === "color") {
     await loadLibrary();
     hydratedColorFiles.clear();
@@ -810,12 +971,13 @@ function addSubtitle(parentId: string): void {
 }
 
 function makeSubcategory(id: string): void {
+  const previous = draft.value.sections.map((section) => ({ ...section }));
   const next = releaseSection(draft.value.sections, id);
   if (!next) {
     return;
   }
   draft.value.sections = next;
-  publishOutline();
+  void commitArrangement(previous);
 }
 
 function duplicateSection(id: string): void {
@@ -928,12 +1090,13 @@ function dropSection(sectionId: string, event: DragEvent): void {
   if (!fromId || fromId === sectionId) {
     return;
   }
+  const previous = draft.value.sections.map((section) => ({ ...section }));
   const next = reorderWithinLevel(draft.value.sections, fromId, sectionId);
   if (!next) {
     return;
   }
   draft.value.sections = next;
-  publishOutline();
+  void commitArrangement(previous);
 }
 
 function addTextBlock(item: PageSection): void {
@@ -1266,7 +1429,7 @@ function dropBlock(section: PageSection, event: DragEvent): void {
 }
 
 function startFileDrag(sectionId: string, fileId: string, event: DragEvent): void {
-  draggedFile.value = { sectionId, fileId };
+  draggedFile.value = { sectionId, fileId, fileIds: dragFileIds(sectionId, fileId) };
   event.stopPropagation();
   event.dataTransfer?.setData("text/plain", fileId);
   if (event.dataTransfer) {
@@ -1290,6 +1453,16 @@ function endFileDrag(): void {
   }
 }
 
+function dragFileIds(sectionId: string, fileId: string): string[] {
+  const section = draft.value.sections.find((item) => item.id === sectionId);
+  if (!section || !selectedFileIds.value.includes(fileId)) {
+    return [fileId];
+  }
+  const chosen = new Set(selectedFileIds.value);
+  const ordered = section.files.filter((file) => chosen.has(file.id)).map((file) => file.id);
+  return ordered.length > 0 ? ordered : [fileId];
+}
+
 function finishFileMove(section: PageSection): void {
   const drag = draggedFile.value;
   const hint = blockDrop.value;
@@ -1299,9 +1472,11 @@ function finishFileMove(section: PageSection): void {
     return;
   }
   anchorAssetFiles(section);
-  const file = section.files.find((item) => item.id === drag.fileId);
-  const fromBlock = section.blocks.find((block) => block.id === file?.blockId && block.type === "assets");
-  if (!file || !fromBlock) {
+  const moving = drag.fileIds.flatMap((id) => {
+    const file = section.files.find((item) => item.id === id);
+    return file ? [file] : [];
+  });
+  if (moving.length === 0) {
     return;
   }
   let to = section.blocks.findIndex((block) => block.id === hint.blockId);
@@ -1311,9 +1486,16 @@ function finishFileMove(section: PageSection): void {
   if (hint.position === "after") {
     to += 1;
   }
-  const alone = section.files.filter((item) => item.blockId === fromBlock.id).length === 1;
-  if (alone) {
-    const from = section.blocks.findIndex((block) => block.id === fromBlock.id);
+  const sourceIds = [...new Set(moving.flatMap((file) => (file.blockId ? [file.blockId] : [])))];
+  const sourceBlock = sourceIds.length === 1
+    ? section.blocks.find((block) => block.id === sourceIds[0] && block.type === "assets")
+    : undefined;
+  const sourceFiles = sourceBlock ? section.files.filter((item) => item.blockId === sourceBlock.id) : [];
+  const movingWholeBlock = Boolean(sourceBlock)
+    && sourceFiles.length === moving.length
+    && sourceFiles.every((file) => moving.some((item) => item.id === file.id));
+  if (movingWholeBlock && sourceBlock) {
+    const from = section.blocks.findIndex((block) => block.id === sourceBlock.id);
     if (from < 0) {
       return;
     }
@@ -1335,7 +1517,9 @@ function finishFileMove(section: PageSection): void {
   }
   const created: PageBlock = { id: crypto.randomUUID(), type: "assets", body: "" };
   section.blocks.splice(to, 0, created);
-  file.blockId = created.id;
+  for (const file of moving) {
+    file.blockId = created.id;
+  }
   error.value = "";
 }
 
@@ -1372,17 +1556,36 @@ function editorIndex(section: PageSection, blockId: string, fileId: string): num
   return editorFiles(section, blockId).findIndex((file) => file.id === fileId);
 }
 
+let typeTabLimitHit = false;
+
 function withActiveGroup(file: PageFile, section: PageSection, blockId = ""): PageFile {
   const active = activeGroupId(section, blockId);
   const next = { ...file };
   if (blockId) {
     next.blockId = blockId;
   }
-  if (!active) {
-    delete next.groupId;
+  if (active) {
+    return { ...next, groupId: active };
+  }
+  const placed = ensureTypeTab(section.groups, fileBadge(next), () => crypto.randomUUID());
+  section.groups = placed.groups;
+  if (placed.limitReached) {
+    typeTabLimitHit = true;
+  }
+  if (placed.groupId) {
+    next.groupId = placed.groupId;
     return next;
   }
-  return { ...next, groupId: active };
+  delete next.groupId;
+  return next;
+}
+
+function flushTypeTabLimit(): void {
+  const hit = typeTabLimitHit;
+  typeTabLimitHit = false;
+  if (hit && !error.value) {
+    error.value = "This subcategory already has 40 tabs.";
+  }
 }
 
 function focusGroupInput(groupId: string): void {
@@ -1396,7 +1599,7 @@ function focusGroupInput(groupId: string): void {
 }
 
 function addGroup(section: PageSection, blockId: string): void {
-  if (section.groups.length >= 40) {
+  if (section.groups.length >= MAX_FILE_TABS) {
     error.value = "This subcategory already has 40 tabs.";
     return;
   }
@@ -1550,6 +1753,251 @@ function moveFile(item: PageSection, blockId: string, fileId: string, direction:
   const [current] = item.files.splice(from, 1);
   if (current) {
     item.files.splice(to, 0, current);
+  }
+}
+
+function isFileSelected(fileId: string): boolean {
+  return selectedFileIds.value.includes(fileId);
+}
+
+function selectedBlockFiles(section: PageSection, blockId: string): PageFile[] {
+  const chosen = new Set(selectedFileIds.value);
+  return blockFiles(section, blockId).filter((file) => chosen.has(file.id));
+}
+
+function onFileSelectClick(section: PageSection, blockId: string, fileId: string, event: MouseEvent): void {
+  const visible = editorFiles(section, blockId).map((file) => file.id);
+  const selected = new Set(selectedFileIds.value);
+  const anchor = selectionAnchor;
+  if (event.shiftKey && anchor && visible.includes(anchor) && visible.includes(fileId)) {
+    const start = visible.indexOf(anchor);
+    const end = visible.indexOf(fileId);
+    const from = Math.min(start, end);
+    const to = Math.max(start, end);
+    if (!event.metaKey && !event.ctrlKey) {
+      for (const id of visible) {
+        selected.delete(id);
+      }
+    }
+    for (let index = from; index <= to; index += 1) {
+      const id = visible[index];
+      if (id) {
+        selected.add(id);
+      }
+    }
+  } else if (selected.has(fileId)) {
+    selected.delete(fileId);
+    selectionAnchor = fileId;
+  } else {
+    selected.add(fileId);
+    selectionAnchor = fileId;
+  }
+  selectedFileIds.value = [...selected];
+}
+
+function allVisibleSelected(section: PageSection, blockId: string): boolean {
+  const visible = editorFiles(section, blockId);
+  return visible.length > 0 && visible.every((file) => selectedFileIds.value.includes(file.id));
+}
+
+function toggleSelectVisible(section: PageSection, blockId: string): void {
+  const visible = editorFiles(section, blockId);
+  const selected = new Set(selectedFileIds.value);
+  const all = allVisibleSelected(section, blockId);
+  for (const file of visible) {
+    if (all) {
+      selected.delete(file.id);
+    } else {
+      selected.add(file.id);
+    }
+  }
+  const first = visible[0];
+  if (first) {
+    selectionAnchor = first.id;
+  }
+  selectedFileIds.value = [...selected];
+}
+
+function clearBlockSelection(section: PageSection, blockId: string): void {
+  const ids = new Set(blockFiles(section, blockId).map((file) => file.id));
+  selectedFileIds.value = selectedFileIds.value.filter((id) => !ids.has(id));
+}
+
+function pruneFileSelection(): void {
+  const ids = new Set(draft.value.sections.flatMap((section) => section.files.map((file) => file.id)));
+  const next = selectedFileIds.value.filter((id) => ids.has(id));
+  if (next.length !== selectedFileIds.value.length) {
+    selectedFileIds.value = next;
+  }
+}
+
+function shiftSelectedIds(ids: string[], chosen: Set<string>, direction: -1 | 1): string[] {
+  const next = [...ids];
+  if (direction === -1) {
+    for (let index = 1; index < next.length; index += 1) {
+      const id = next[index];
+      const previous = next[index - 1];
+      if (id && previous && chosen.has(id) && !chosen.has(previous)) {
+        next[index - 1] = id;
+        next[index] = previous;
+      }
+    }
+    return next;
+  }
+  for (let index = next.length - 2; index >= 0; index -= 1) {
+    const id = next[index];
+    const following = next[index + 1];
+    if (id && following && chosen.has(id) && !chosen.has(following)) {
+      next[index] = following;
+      next[index + 1] = id;
+    }
+  }
+  return next;
+}
+
+function applyVisibleOrder(section: PageSection, before: string[], after: string[]): void {
+  const positions = before.flatMap((id) => {
+    const index = section.files.findIndex((file) => file.id === id);
+    return index < 0 ? [] : [index];
+  }).sort((left, right) => left - right);
+  const byId = new Map(section.files.map((file) => [file.id, file]));
+  after.forEach((id, index) => {
+    const slot = positions[index];
+    const file = byId.get(id);
+    if (slot !== undefined && file) {
+      section.files[slot] = file;
+    }
+  });
+}
+
+function canNudgeSelection(section: PageSection, blockId: string, direction: -1 | 1): boolean {
+  const ids = editorFiles(section, blockId).map((file) => file.id);
+  const chosen = new Set(ids.filter((id) => selectedFileIds.value.includes(id)));
+  if (chosen.size === 0) {
+    return false;
+  }
+  return shiftSelectedIds(ids, chosen, direction).some((id, index) => id !== ids[index]);
+}
+
+function nudgeSelected(section: PageSection, blockId: string, direction: -1 | 1): void {
+  const ids = editorFiles(section, blockId).map((file) => file.id);
+  const chosen = new Set(ids.filter((id) => selectedFileIds.value.includes(id)));
+  const next = shiftSelectedIds(ids, chosen, direction);
+  if (next.every((id, index) => id === ids[index])) {
+    return;
+  }
+  applyVisibleOrder(section, ids, next);
+}
+
+function assignSelectedGroup(section: PageSection, blockId: string, event: Event): void {
+  const select = event.target;
+  if (!(select instanceof HTMLSelectElement)) {
+    return;
+  }
+  const value = select.value;
+  select.value = "";
+  if (!value) {
+    return;
+  }
+  const groupId = value === "none" ? "" : value;
+  for (const file of selectedBlockFiles(section, blockId)) {
+    assignFileGroup(file, groupId);
+  }
+}
+
+function removeSelectedDownloads(section: PageSection, blockId: string): void {
+  const owned = selectedBlockFiles(section, blockId);
+  const count = owned.length;
+  if (count === 0) {
+    return;
+  }
+  const noun = count === 1 ? "asset" : "assets";
+  if (!window.confirm("Remove " + count + " " + noun + " from this page? Assets already in the library stay there. This cannot be undone.")) {
+    return;
+  }
+  const ids = new Set(owned.map((file) => file.id));
+  section.files = section.files.filter((file) => !ids.has(file.id));
+  pruneFileSelection();
+}
+
+function startFileRename(file: PageFile): void {
+  renamingFileId.value = file.id;
+  renamingFileDraft.value = fileLabel(file);
+  void nextTick(() => {
+    const input = document.querySelector("[data-file-rename]");
+    if (input instanceof HTMLInputElement) {
+      input.focus();
+      input.select();
+    }
+  });
+}
+
+function cancelFileRename(): void {
+  renameLocked = true;
+  renamingFileId.value = "";
+  queueMicrotask(() => {
+    renameLocked = false;
+  });
+}
+
+function rememberAssetName(asset: { id: string; name: string; file: { originalName: string; contentType: string; sizeBytes: number } | null }): void {
+  const index = library.value.findIndex((item) => item.id === asset.id);
+  const current = library.value[index];
+  if (current) {
+    library.value[index] = {
+      ...current,
+      name: asset.name,
+      file: asset.file ?? current.file,
+    };
+  }
+  const originalName = asset.file?.originalName || asset.name;
+  for (const page of [draft.value, saved.value]) {
+    if (!page) {
+      continue;
+    }
+    for (const section of page.sections) {
+      for (const file of section.files) {
+        if (file.assetId === asset.id) {
+          file.originalName = originalName;
+        }
+      }
+    }
+  }
+}
+
+async function commitFileRename(file: PageFile): Promise<void> {
+  if (renameLocked || renamingFileId.value !== file.id) {
+    return;
+  }
+  const next = renamingFileDraft.value.trim().slice(0, 180);
+  const current = fileLabel(file);
+  if (!next || next === current) {
+    renamingFileId.value = "";
+    return;
+  }
+  if (next.includes("/") || next.includes("\\")) {
+    error.value = "Enter a name for this asset.";
+    return;
+  }
+  if (!file.assetId) {
+    file.originalName = next;
+    renamingFileId.value = "";
+    error.value = "";
+    return;
+  }
+  renameLocked = true;
+  try {
+    const renamed = await api<{ id: string; name: string; file: { originalName: string; contentType: string; sizeBytes: number } | null }>(
+      "/api/admin/assets/" + file.assetId + "/name",
+      { method: "PATCH", body: JSON.stringify({ name: next }) },
+    );
+    rememberAssetName(renamed);
+    renamingFileId.value = "";
+    error.value = "";
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : "Could not rename the asset.";
+  } finally {
+    renameLocked = false;
   }
 }
 
@@ -1753,12 +2201,77 @@ function sectionById(sectionId: string | null): PageSection | null {
 }
 
 function pastePictures(item: PageSection, event: ClipboardEvent, blockId = ""): void {
-  const files = clipboardFiles(event.clipboardData);
-  if (!files.some(isPictureFile)) {
+  const files = clipboardFiles(event.clipboardData).filter(isPictureFile);
+  if (files.length) {
+    event.preventDefault();
+    void addPictureFiles(item, files, blockId);
+    return;
+  }
+  if (!copiedPictureFile()) {
     return;
   }
   event.preventDefault();
-  void addPictureFiles(item, files, blockId);
+  void pasteCopiedPicture(item, blockId);
+}
+
+async function copySectionImage(image: PageImage): Promise<File | null> {
+  if (copyingImageId.value === image.id) {
+    return null;
+  }
+  copyingImageId.value = image.id;
+  error.value = "";
+  try {
+    const response = await fetch(imageUrl(image.id), { credentials: "same-origin" });
+    if (!response.ok) {
+      throw new Error("The image could not be copied.");
+    }
+    const blob = await response.blob();
+    if (!blob.size) {
+      throw new Error("The image could not be copied.");
+    }
+    const file = new File([blob], image.originalName, { type: image.contentType || blob.type || "image/png" });
+    storeCopiedPicture(file, pictureDisplaySize(image.displaySize));
+    copiedImageId.value = image.id;
+    window.clearTimeout(copiedImageTimer);
+    copiedImageTimer = window.setTimeout(() => {
+      if (copiedImageId.value === image.id) {
+        copiedImageId.value = "";
+      }
+    }, 2000);
+    return file;
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : "The image could not be copied.";
+    return null;
+  } finally {
+    if (copyingImageId.value === image.id) {
+      copyingImageId.value = "";
+    }
+  }
+}
+
+async function duplicateSectionImage(item: PageSection, blockId: string, image: PageImage): Promise<void> {
+  if (!canAddSectionImage(item.images.length)) {
+    error.value = "A subcategory can hold 12 images.";
+    return;
+  }
+  const file = await copySectionImage(image);
+  if (!file) {
+    return;
+  }
+  await pasteCopiedPicture(item, blockId);
+}
+
+async function pasteCopiedPicture(item: PageSection, blockId: string): Promise<void> {
+  const source = copiedPictureFile();
+  if (!source || pictureBusyId.value) {
+    return;
+  }
+  if (!canAddSectionImage(item.images.length)) {
+    error.value = "A subcategory can hold 12 images.";
+    return;
+  }
+  error.value = "";
+  await addPictureFiles(item, [picturePasteFile(source)], blockId, copiedPictureDisplaySize());
 }
 
 function pasteAssets(item: PageSection, event: ClipboardEvent, blockId = ""): void {
@@ -1802,7 +2315,7 @@ function onWindowPaste(event: ClipboardEvent): void {
   }
 }
 
-async function addPictureFiles(item: PageSection, files: File[], blockId = ""): Promise<void> {
+async function addPictureFiles(item: PageSection, files: File[], blockId = "", displaySize?: PictureDisplaySize): Promise<void> {
   const pictures = files.filter(isPictureFile).map(namedPicture);
   if (!pictures.length) {
     error.value = files.length ? "Choose a PNG, JPG, GIF, or WEBP image." : "";
@@ -1813,26 +2326,117 @@ async function addPictureFiles(item: PageSection, files: File[], blockId = ""): 
   }
   error.value = "";
   pictureBusyId.value = item.id;
-  let added = 0;
+  const addedIds: string[] = [];
   let failure = "";
   try {
     for (const file of pictures) {
       const image = await uploadFile<PageImage>("/api/admin/categories/" + props.folderId + "/page/images", file);
-      item.images.push(blockId ? { ...image, blockId } : image);
-      added += 1;
+      const placed = blockId ? { ...image, blockId } : image;
+      const next = displaySize ? { ...placed, displaySize } : placed;
+      item.images.push(next);
+      addedIds.push(next.id);
     }
   } catch (caught) {
     failure = caught instanceof Error ? caught.message : "The image could not be added.";
   } finally {
     pictureBusyId.value = "";
-    if (added) {
+    if (addedIds.length) {
       await persist(false);
+      if (!displaySize) {
+        queuePictureSizes(item.id, addedIds);
+      }
     }
     if (failure) {
       error.value = failure;
     }
   }
 }
+
+const pictureSizeImage = computed(() => {
+  const prompt = pictureSizeQueue.value[0];
+  if (!prompt) {
+    return null;
+  }
+  return sectionById(prompt.sectionId)?.images.find((image) => image.id === prompt.imageId) ?? null;
+});
+
+function queuePictureSizes(sectionId: string, imageIds: string[]): void {
+  const prompts = imageIds.flatMap((imageId) => {
+    const image = sectionById(sectionId)?.images.find((item) => item.id === imageId);
+    return image ? [{ sectionId, imageId }] : [];
+  });
+  if (!prompts.length) {
+    return;
+  }
+  if (pictureSizeQueue.value.length === 0) {
+    const first = sectionById(sectionId)?.images.find((item) => item.id === prompts[0]?.imageId);
+    pictureSizeChoice.value = pictureDisplaySize(first?.displaySize);
+    pictureSizeTotal.value = prompts.length;
+    pictureSizeStep.value = 1;
+  } else {
+    pictureSizeTotal.value += prompts.length;
+  }
+  pictureSizeQueue.value = [...pictureSizeQueue.value, ...prompts];
+}
+
+function openPictureSize(sectionId: string, imageId: string): void {
+  const image = sectionById(sectionId)?.images.find((item) => item.id === imageId);
+  if (!image || pictureSizeQueue.value.length > 0) {
+    return;
+  }
+  pictureSizeChoice.value = pictureDisplaySize(image.displaySize);
+  pictureSizeTotal.value = 1;
+  pictureSizeStep.value = 1;
+  pictureSizeQueue.value = [{ sectionId, imageId }];
+}
+
+function advancePictureSize(): void {
+  const rest = pictureSizeQueue.value.slice(1);
+  for (let index = 0; index < rest.length; index += 1) {
+    const prompt = rest[index];
+    const image = prompt ? sectionById(prompt.sectionId)?.images.find((item) => item.id === prompt.imageId) : undefined;
+    if (prompt && image) {
+      pictureSizeChoice.value = pictureDisplaySize(image.displaySize);
+      pictureSizeStep.value += 1;
+      pictureSizeQueue.value = rest.slice(index);
+      return;
+    }
+  }
+  pictureSizeQueue.value = [];
+}
+
+function dismissPictureSize(): void {
+  if (pictureSizeSaving.value) {
+    return;
+  }
+  advancePictureSize();
+}
+
+async function confirmPictureSize(): Promise<void> {
+  const image = pictureSizeImage.value;
+  if (!image || pictureSizeSaving.value) {
+    return;
+  }
+  image.displaySize = pictureSizeChoice.value;
+  pictureSizeSaving.value = true;
+  await persist(false);
+  pictureSizeSaving.value = false;
+  if (error.value) {
+    return;
+  }
+  advancePictureSize();
+}
+
+watch(pictureSizeImage, async (image) => {
+  if (!image) {
+    if (pictureSizeQueue.value.length > 0) {
+      advancePictureSize();
+    }
+    return;
+  }
+  await nextTick();
+  pictureSizeDialog.value?.focus();
+});
 
 async function addImage(item: PageSection, blockId: string, event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
@@ -2548,6 +3152,8 @@ async function addAssetFiles(item: PageSection, files: File[], blockId = ""): Pr
     }
     if (failure) {
       error.value = failure;
+    } else {
+      flushTypeTabLimit();
     }
   }
 }
@@ -2587,6 +3193,7 @@ async function chooseAsset(asset: LibraryAsset): Promise<void> {
   item.files.push(withActiveGroup(next, item, pickerBlockId.value));
   closePicker();
   await persist(false);
+  flushTypeTabLimit();
 }
 
 async function addLink(): Promise<void> {
@@ -2826,15 +3433,17 @@ async function dropImageOnFiles(target: PageSection, blockId: string, event: Dra
     styles: [],
   }, target, blockId));
   await persist(false);
+  flushTypeTabLimit();
 }
 
 function removeDownload(item: PageSection, fileId: string): void {
   const file = item.files.find((entry) => entry.id === fileId);
-  const label = file?.originalName || "this file";
+  const label = file ? fileLabel(file) : "this file";
   if (!window.confirm('Delete "' + label + '" from this page? This cannot be undone.')) {
     return;
   }
   item.files = item.files.filter((entry) => entry.id !== fileId);
+  pruneFileSelection();
 }
 
 function removeAllDownloads(item: PageSection, blockId: string): void {
@@ -2849,6 +3458,7 @@ function removeAllDownloads(item: PageSection, blockId: string): void {
   }
   const ids = new Set(owned.map((file) => file.id));
   item.files = item.files.filter((file) => !ids.has(file.id));
+  pruneFileSelection();
 }
 
 async function clearPage(): Promise<void> {
@@ -2861,6 +3471,7 @@ async function clearPage(): Promise<void> {
   }
   clearing.value = true;
   error.value = "";
+  pageEpoch += 1;
   try {
     await api("/api/admin/categories/" + props.folderId + "/page", { method: "DELETE" });
     saved.value = blankPage();
@@ -2871,6 +3482,7 @@ async function clearPage(): Promise<void> {
     openFile.value = null;
     gallery.value = null;
     publishOutline();
+    storedArrangement.value = sectionArrangementKey(draft.value.sections);
     void folders.loadOutlines();
     emit("created");
     try {
@@ -2937,15 +3549,28 @@ async function persist(closeEditor: boolean): Promise<void> {
     error.value = "Name each tab before saving.";
     return;
   }
+  const folderId = props.folderId;
+  const sentKey = sectionArrangementKey(draft.value.sections);
+  pageEpoch += 1;
   saving.value = true;
   error.value = "";
   try {
-    const savedPage = await api<{ document: PageDocument }>("/api/admin/categories/" + props.folderId + "/page", {
+    const savedPage = await api<{ document: PageDocument }>("/api/admin/categories/" + folderId + "/page", {
       method: "PUT",
       body: JSON.stringify(cleanPage(draft.value)),
     });
-    saved.value = normalize(savedPage.document);
-    adoptPage(copyPage(saved.value));
+    if (folderId !== props.folderId) {
+      return;
+    }
+    const document = normalize(savedPage.document);
+    saved.value = document;
+    storedArrangement.value = sectionArrangementKey(document.sections);
+    if (sectionArrangementKey(draft.value.sections) !== sentKey) {
+      await writeArrangementNow(folderId);
+    } else {
+      adoptPage(copyPage(saved.value));
+      publishOutline();
+    }
     if (folderKind.value === "color") {
       if (!closeEditor) {
         for (const section of draft.value.sections) {
@@ -2964,7 +3589,7 @@ async function persist(closeEditor: boolean): Promise<void> {
   } catch (caught) {
     error.value = caught instanceof Error ? caught.message : "The page could not be saved.";
   } finally {
-    saving.value = false;
+    finishSaving();
   }
 }
 
@@ -3679,44 +4304,16 @@ function formatSize(bytes: number): string {
         <template v-else-if="block.type === 'pictures'">
           <div
             v-if="blockPictures(item, block.id).length"
-            class="mt-4 grid gap-3 sm:grid-cols-2"
+            class="mt-4 flex flex-wrap items-start gap-3"
           >
-            <button
+            <PictureTile
               v-for="(image, index) in blockPictures(item, block.id)"
               :key="image.id"
-              class="relative cursor-zoom-in overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50 text-left"
-              type="button"
-              :aria-label="'View ' + image.originalName + ' larger'"
-              @click="openPictures(blockPictures(item, block.id), index)"
-            >
-              <img
-                class="w-full"
-                :src="imageUrl(image.id)"
-                :alt="image.originalName"
-              >
-              <span
-                class="pointer-events-none absolute bottom-2 right-2 grid h-8 w-8 place-items-center rounded-full bg-white/95 text-squid shadow-sm"
-                aria-hidden="true"
-              >
-                <svg
-                  class="h-4 w-4"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.75"
-                  stroke-linecap="round"
-                  aria-hidden="true"
-                >
-                  <circle
-                    cx="11"
-                    cy="11"
-                    r="6"
-                  />
-                  <path d="m20 20-3.5-3.5" />
-                  <path d="M11 8.5v5M8.5 11h5" />
-                </svg>
-              </span>
-            </button>
+              :src="imageUrl(image.id)"
+              :alt="image.originalName"
+              :size="image.displaySize"
+              @open="openPictures(blockPictures(item, block.id), index)"
+            />
           </div>
         </template>
         <template v-else-if="block.type === 'combinations'">
@@ -4134,8 +4731,86 @@ function formatSize(bytes: number): string {
             v-if="item.groups.length"
             class="mb-3 text-xs text-zinc-500"
           >
-            {{ activeGroupId(item, block.id) ? "Files added here are marked with this tab." : "Every file is listed here, from every tab." }}
+            {{ activeGroupId(item, block.id) ? "Files added here are marked with this tab." : "Every file is listed here. A file you add is placed in a tab for its type." }}
           </p>
+          <div
+            v-if="blockFiles(item, block.id).length"
+            class="mb-3 flex flex-wrap items-center gap-2"
+          >
+            <button
+              v-if="editorFiles(item, block.id).length"
+              class="rounded-lg border border-zinc-300 px-3 py-2 text-sm"
+              type="button"
+              @click="toggleSelectVisible(item, block.id)"
+            >
+              {{ allVisibleSelected(item, block.id) ? "Deselect" : "Select all" }}
+            </button>
+            <template v-if="selectedBlockFiles(item, block.id).length">
+              <span class="text-sm text-zinc-600">
+                {{ selectedBlockFiles(item, block.id).length }} selected
+              </span>
+              <label
+                v-if="item.groups.length"
+                class="inline-flex items-center gap-2 text-sm"
+              >
+                Tab
+                <select
+                  class="rounded-lg border border-zinc-300 bg-white px-2 py-2 text-sm"
+                  @change="assignSelectedGroup(item, block.id, $event)"
+                >
+                  <option value="">
+                    Move to tab
+                  </option>
+                  <option value="none">
+                    No tab
+                  </option>
+                  <option
+                    v-for="group in item.groups"
+                    :key="group.id"
+                    :value="group.id"
+                  >
+                    {{ group.name.trim() || "Untitled" }}
+                  </option>
+                </select>
+              </label>
+              <button
+                class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm disabled:opacity-40"
+                type="button"
+                :disabled="!canNudgeSelection(item, block.id, -1)"
+                @click="nudgeSelected(item, block.id, -1)"
+              >
+                <svg class="h-4 w-4" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M8 3.5 3.5 8h3v4.5h3V8h3L8 3.5Z" fill="currentColor" />
+                </svg>
+                Up
+              </button>
+              <button
+                class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm disabled:opacity-40"
+                type="button"
+                :disabled="!canNudgeSelection(item, block.id, 1)"
+                @click="nudgeSelected(item, block.id, 1)"
+              >
+                <svg class="h-4 w-4" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M8 12.5 12.5 8h-3V3.5h-3V8h-3L8 12.5Z" fill="currentColor" />
+                </svg>
+                Down
+              </button>
+              <button
+                class="rounded-lg border border-red-200 bg-white px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50"
+                type="button"
+                @click="removeSelectedDownloads(item, block.id)"
+              >
+                Remove
+              </button>
+              <button
+                class="rounded-lg px-3 py-2 text-sm text-zinc-600 hover:bg-zinc-100"
+                type="button"
+                @click="clearBlockSelection(item, block.id)"
+              >
+                Clear
+              </button>
+            </template>
+          </div>
           <div
             v-if="item.files.length === 0"
             class="rounded-xl border border-dashed border-zinc-300 px-4 py-8 text-center"
@@ -4160,8 +4835,35 @@ function formatSize(bytes: number): string {
             <li
               v-for="file in editorFiles(item, block.id)"
               :key="file.id"
-              class="flex gap-3 rounded-xl border border-zinc-200 p-3"
+              class="flex gap-3 rounded-xl border p-3"
+              :class="isFileSelected(file.id) ? 'border-mint bg-violet-50' : 'border-zinc-200'"
             >
+              <button
+                class="mt-1 grid h-4 w-4 shrink-0 place-items-center rounded border"
+                :class="isFileSelected(file.id) ? 'border-squid bg-squid text-white' : 'border-zinc-400 bg-white'"
+                type="button"
+                role="checkbox"
+                :aria-checked="isFileSelected(file.id)"
+                :aria-label="'Select ' + fileLabel(file)"
+                title="Select. Shift-click selects a range."
+                @click="onFileSelectClick(item, block.id, file.id, $event)"
+              >
+                <svg
+                  v-if="isFileSelected(file.id)"
+                  class="h-3 w-3"
+                  viewBox="0 0 12 12"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M2.2 6.2 4.7 8.6 9.8 3.4"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
               <div class="group relative flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-zinc-100">
                 <SwatchStrip
                   v-if="fileSwatches(file).length && !isLogo(liveContentType(file), shownFile(file).originalName)"
@@ -4198,7 +4900,24 @@ function formatSize(bytes: number): string {
                 </button>
               </div>
               <div class="min-w-0 flex-1">
-                <p class="truncate text-sm font-medium">
+                <input
+                  v-if="renamingFileId === file.id"
+                  v-model="renamingFileDraft"
+                  class="w-full rounded-lg border border-zinc-300 bg-white px-2 py-1 text-sm font-medium"
+                  maxlength="180"
+                  :aria-label="'Rename ' + fileLabel(file)"
+                  data-file-rename
+                  @click.stop
+                  @keydown.enter.prevent="commitFileRename(file)"
+                  @keydown.esc.prevent="cancelFileRename"
+                  @blur="commitFileRename(file)"
+                >
+                <p
+                  v-else
+                  class="cursor-text truncate text-sm font-medium"
+                  title="Double-click to rename"
+                  @dblclick.stop="startFileRename(file)"
+                >
                   {{ fileLabel(file) }}
                 </p>
                 <p class="text-xs text-zinc-500">
@@ -4258,8 +4977,8 @@ function formatSize(bytes: number): string {
                     class="inline-flex cursor-grab items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm active:cursor-grabbing"
                     type="button"
                     draggable="true"
-                    aria-label="Drag to place this asset"
-                    title="Drag to place this asset anywhere in the subcategory"
+                    :aria-label="isFileSelected(file.id) && selectedBlockFiles(item, block.id).length > 1 ? 'Drag to place the selected assets' : 'Drag to place this asset'"
+                    :title="isFileSelected(file.id) && selectedBlockFiles(item, block.id).length > 1 ? 'Drag to place the selected assets anywhere in the subcategory' : 'Drag to place this asset anywhere in the subcategory'"
                     @dragstart.stop="startFileDrag(item.id, file.id, $event)"
                     @dragend="endFileDrag"
                   >
@@ -4398,9 +5117,9 @@ function formatSize(bytes: number): string {
                 </svg>
               </button>
               </div>
-              <div class="flex items-center justify-between gap-2 border-t border-zinc-200 px-2 py-1.5">
+              <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-1 border-t border-zinc-200 px-2 py-1.5">
                 <button
-                  class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs disabled:opacity-40"
+                  class="inline-flex items-center gap-1 justify-self-start rounded-md px-1.5 py-1 text-xs disabled:opacity-40"
                   type="button"
                   draggable="false"
                   :disabled="pictureIndex(item, block.id, image.id) === 0"
@@ -4424,7 +5143,18 @@ function formatSize(bytes: number): string {
                   Earlier
                 </button>
                 <button
-                  class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs disabled:opacity-40"
+                  class="justify-self-center rounded-md px-1.5 py-1 text-xs font-medium text-squid hover:bg-zinc-100"
+                  type="button"
+                  draggable="false"
+                  :aria-label="'Choose display size for ' + image.originalName + '. Current size: ' + pictureSizeLabel(image.displaySize)"
+                  title="Display size"
+                  @mousedown.stop
+                  @click.stop="openPictureSize(item.id, image.id)"
+                >
+                  {{ pictureSizeLabel(image.displaySize) }}
+                </button>
+                <button
+                  class="inline-flex items-center gap-1 justify-self-end rounded-md px-1.5 py-1 text-xs disabled:opacity-40"
                   type="button"
                   draggable="false"
                   :disabled="pictureIndex(item, block.id, image.id) === blockPictures(item, block.id).length - 1"
@@ -4446,6 +5176,32 @@ function formatSize(bytes: number): string {
                   >
                     <path d="M6 3.5 10.5 8 6 12.5" />
                   </svg>
+                </button>
+              </div>
+              <div class="flex items-center justify-center gap-2 border-t border-zinc-200 px-2 py-1.5">
+                <button
+                  class="rounded-md px-1.5 py-1 text-xs font-medium disabled:opacity-40"
+                  type="button"
+                  draggable="false"
+                  :disabled="copyingImageId === image.id"
+                  :aria-label="copiedImageId === image.id ? 'Copied ' + image.originalName : 'Copy ' + image.originalName"
+                  :title="copiedImageId === image.id ? 'Copied. Paste it into a pictures block.' : 'Copy to paste into this block, another section, or another page'"
+                  @mousedown.stop
+                  @click.stop="copySectionImage(image)"
+                >
+                  {{ copiedImageId === image.id ? "Copied" : "Copy" }}
+                </button>
+                <button
+                  class="rounded-md px-1.5 py-1 text-xs font-medium disabled:opacity-40"
+                  type="button"
+                  draggable="false"
+                  :disabled="copyingImageId === image.id || !!pictureBusyId || !canAddSectionImage(item.images.length)"
+                  :aria-label="'Duplicate ' + image.originalName"
+                  title="Duplicate in this block"
+                  @mousedown.stop
+                  @click.stop="duplicateSectionImage(item, block.id, image)"
+                >
+                  Duplicate
                 </button>
               </div>
             </figure>
@@ -4480,22 +5236,33 @@ function formatSize(bytes: number): string {
               >
             </label>
           </div>
-          <label
-            class="mt-3 inline-block cursor-pointer rounded-lg border border-zinc-300 px-4 py-2 text-sm"
-            :class="pictureBusyId === item.id ? 'pointer-events-none opacity-50' : ''"
-          >
-            {{ pictureBusyId === item.id ? "Adding image…" : "Add image" }}
-            <input
-              class="sr-only"
-              type="file"
-              accept="image/png,image/jpeg,image/gif,image/webp"
-              multiple
-              :disabled="pictureBusyId === item.id"
-              @change="addImage(item, block.id, $event)"
+          <div class="mt-3 flex flex-wrap gap-2">
+            <label
+              class="inline-block cursor-pointer rounded-lg border border-zinc-300 px-4 py-2 text-sm"
+              :class="pictureBusyId === item.id ? 'pointer-events-none opacity-50' : ''"
             >
-          </label>
+              {{ pictureBusyId === item.id ? "Adding image…" : "Add image" }}
+              <input
+                class="sr-only"
+                type="file"
+                accept="image/png,image/jpeg,image/gif,image/webp"
+                multiple
+                :disabled="pictureBusyId === item.id"
+                @change="addImage(item, block.id, $event)"
+              >
+            </label>
+            <button
+              class="rounded-lg border border-zinc-300 px-4 py-2 text-sm disabled:opacity-40"
+              type="button"
+              :disabled="!copiedPictureName || !!pictureBusyId || !canAddSectionImage(item.images.length)"
+              :title="copiedPictureName ? 'Paste ' + copiedPictureName : 'Copy a picture first'"
+              @click="pasteCopiedPicture(item, block.id)"
+            >
+              Paste image
+            </button>
+          </div>
           <p class="mt-2 text-xs text-zinc-500">
-            Drag a picture onto another to change the order, or use the arrows. You can still drop one into an assets block. Click this block and paste an image, or drop a PNG, JPG, GIF, or WEBP file here.
+            Drag a picture onto another to change the order, or use the arrows. When a picture is added, choose Small, Medium, or Large and confirm it. Use the size label to change it later. Copy a picture and paste it into this block, another pictures block, or a pictures block on another page. Duplicate adds a copy in this block. You can still drop one into an assets block, or paste a PNG, JPG, GIF, or WEBP file from your computer.
           </p>
           </div>
           <div
@@ -4694,7 +5461,7 @@ function formatSize(bytes: number): string {
           </span>
         </button>
       </div>
-      <div class="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white/95 px-5 py-3 backdrop-blur md:left-64">
+      <div class="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white/95 px-5 py-3 backdrop-blur md:left-[var(--admin-sidebar-width,16rem)]">
       <div class="flex flex-wrap items-center gap-2">
         <button
           v-if="draft.sections.length > 0"
@@ -4976,44 +5743,16 @@ function formatSize(bytes: number): string {
         <template v-else-if="block.type === 'pictures'">
           <div
             v-if="blockPictures(item, block.id).length"
-            class="mt-3 grid gap-3 sm:grid-cols-2"
+            class="mt-3 flex flex-wrap items-start gap-3"
           >
-            <button
+            <PictureTile
               v-for="(image, index) in blockPictures(item, block.id)"
               :key="image.id"
-              class="relative cursor-zoom-in overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50 text-left"
-              type="button"
-              :aria-label="'View ' + image.originalName + ' larger'"
-              @click="openPictures(blockPictures(item, block.id), index)"
-            >
-              <img
-                class="w-full"
-                :src="imageUrl(image.id)"
-                :alt="image.originalName"
-              >
-              <span
-                class="pointer-events-none absolute bottom-2 right-2 grid h-8 w-8 place-items-center rounded-full bg-white/95 text-squid shadow-sm"
-                aria-hidden="true"
-              >
-                <svg
-                  class="h-4 w-4"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.75"
-                  stroke-linecap="round"
-                  aria-hidden="true"
-                >
-                  <circle
-                    cx="11"
-                    cy="11"
-                    r="6"
-                  />
-                  <path d="m20 20-3.5-3.5" />
-                  <path d="M11 8.5v5M8.5 11h5" />
-                </svg>
-              </span>
-            </button>
+              :src="imageUrl(image.id)"
+              :alt="image.originalName"
+              :size="image.displaySize"
+              @open="openPictures(blockPictures(item, block.id), index)"
+            />
           </div>
         </template>
         <template v-else-if="block.type === 'combinations'">
@@ -5039,6 +5778,93 @@ function formatSize(bytes: number): string {
         </template>
       </article>
     </div>
+
+    <Teleport to="body">
+      <div
+        v-if="pictureSizeImage"
+        class="fixed inset-0 z-[70] flex items-end justify-center bg-squid/40 p-4 sm:items-center"
+      >
+        <div
+          ref="pictureSizeDialog"
+          class="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl outline-none"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="picture-size-title"
+          tabindex="-1"
+          @keydown.esc.prevent="dismissPictureSize"
+        >
+          <div class="border-b border-zinc-200 px-5 py-4">
+            <h3
+              id="picture-size-title"
+              class="text-lg font-semibold"
+            >
+              Choose a display size
+            </h3>
+            <p class="mt-1 text-sm text-zinc-500">
+              {{ pictureSizeImage.originalName }}
+              <template v-if="pictureSizeTotal > 1">
+                · {{ pictureSizeStep }} of {{ pictureSizeTotal }}
+              </template>
+            </p>
+            <p class="mt-2 text-sm text-zinc-600">
+              Pick the size for this section, then confirm. Other pictures can use a different size.
+            </p>
+          </div>
+          <div
+            class="grid gap-3 overflow-y-auto px-5 py-4 sm:grid-cols-3"
+            role="radiogroup"
+            aria-label="Display size"
+          >
+            <button
+              v-for="option in pictureDisplaySizes"
+              :key="option"
+              class="flex flex-col rounded-2xl border p-3 text-left"
+              :class="pictureSizeChoice === option ? 'border-pea bg-pea/10 ring-2 ring-pea' : 'border-zinc-200 bg-white hover:border-zinc-300'"
+              type="button"
+              role="radio"
+              :aria-checked="pictureSizeChoice === option"
+              @click="pictureSizeChoice = option"
+            >
+              <span class="grid h-36 place-items-center rounded-xl bg-zinc-50">
+                <img
+                  class="object-contain"
+                  :class="option === 'small' ? 'max-h-14 max-w-14' : option === 'medium' ? 'max-h-24 max-w-24' : 'max-h-32 max-w-full'"
+                  :src="imageUrl(pictureSizeImage.id)"
+                  alt=""
+                >
+              </span>
+              <span class="mt-3 block text-sm font-semibold">{{ pictureSizeLabel(option) }}</span>
+              <span class="mt-0.5 block text-xs text-zinc-500">{{ pictureSizeNote(option) }}</span>
+            </button>
+          </div>
+          <div class="flex items-center justify-end gap-2 border-t border-zinc-200 px-5 py-4">
+            <p
+              v-if="error"
+              class="mr-auto text-sm text-red-700"
+              role="alert"
+            >
+              {{ error }}
+            </p>
+            <button
+              class="rounded-full border border-zinc-300 bg-white px-4 py-2 text-sm disabled:opacity-60"
+              type="button"
+              :disabled="pictureSizeSaving"
+              @click="dismissPictureSize"
+            >
+              Cancel
+            </button>
+            <button
+              class="rounded-full bg-pea px-4 py-2 text-sm font-bold tracking-tight text-squid disabled:opacity-60"
+              type="button"
+              :disabled="pictureSizeSaving"
+              @click="confirmPictureSize"
+            >
+              {{ pictureSizeSaving ? "Saving…" : "Use this size" }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
     <ImageLightbox
       v-if="gallery"

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { createSqliteDatabase, ensureAdmin, ensureBrandTeam, pingDatabase, runMigrations, seedSampleBrand, syncAllCombinationAssets } from "@tfhub/db";
 import { openAiAssistant } from "./assistant/model.ts";
@@ -8,9 +9,25 @@ import { ensureColorPalettes } from "./color-palettes.ts";
 import { hashPassword } from "./auth/passwords.ts";
 import { buildApp } from "./app.ts";
 import { assertDirectoryAvailable, loadConfig, migrationsFolder } from "./config.ts";
+import { seedVolumeFromSnapshot } from "./seed-volume.ts";
 import { createFileStorage } from "./storage/create-file-storage.ts";
 
 const config = loadConfig();
+const seedFrom = process.env.SEED_FROM?.trim();
+if (seedFrom) {
+  const seeded = seedVolumeFromSnapshot({
+    databasePath: config.databasePath,
+    storagePath: config.storagePath,
+    snapshotDatabasePath: path.join(seedFrom, "hub.sqlite"),
+    snapshotStoragePath: path.join(seedFrom, "storage"),
+  });
+  if (seeded) {
+    console.log("Copied the local library onto the persistent disk.");
+  }
+}
+if (config.webRoot && !fs.existsSync(path.join(config.webRoot, "index.html"))) {
+  throw new Error("WEB_ROOT does not contain index.html: " + config.webRoot);
+}
 runMigrations(config.databasePath, migrationsFolder());
 assertDirectoryAvailable(config.storagePath);
 
@@ -44,6 +61,7 @@ const app = buildApp({
   storage,
   webOrigin: config.webOrigin,
   cookieSecure: config.cookieSecure,
+  webRoot: config.webRoot || undefined,
   complete: config.assistantApiKey
     ? openAiAssistant({
         apiKey: config.assistantApiKey,

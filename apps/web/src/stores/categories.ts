@@ -61,7 +61,9 @@ export const useCategoriesStore = defineStore("categories", () => {
     exportSections: (sectionIds: string[]) => Promise<unknown[] | "missing" | "failed">;
     receiveSections: (sections: unknown[], index: number) => Promise<"done" | "failed">;
     renameSection: (sectionId: string, title: string) => Promise<"done" | "missing" | "failed">;
+    arrangeSections: (sections: { id: string; parentId?: string }[]) => Promise<"done" | "missing" | "failed">;
   } | null = null;
+  let outlineRevision = 0;
   let movingSections = false;
   const error = ref("");
   let revision = 0;
@@ -86,9 +88,18 @@ export const useCategoriesStore = defineStore("categories", () => {
     }
   }
 
+  function writeOutlines(next: Record<string, PageSectionLink[]>): void {
+    outlineRevision += 1;
+    outlines.value = next;
+  }
+
   async function loadOutlines(): Promise<void> {
+    const revision = outlineRevision;
     try {
       const rows = await api<{ categoryId: string; sections: PageSectionLink[] }[]>("/api/admin/category-outlines");
+      if (revision !== outlineRevision) {
+        return;
+      }
       const next: Record<string, PageSectionLink[]> = {};
       for (const row of rows) {
         next[row.categoryId] = row.sections;
@@ -227,7 +238,7 @@ export const useCategoriesStore = defineStore("categories", () => {
   }
 
   function setOutline(categoryId: string, sections: PageSectionLink[]): void {
-    outlines.value = { ...outlines.value, [categoryId]: sections };
+    writeOutlines({ ...outlines.value, [categoryId]: sections });
   }
 
   async function removeSections(categoryId: string, sectionIds: string[]): Promise<boolean> {
@@ -238,20 +249,31 @@ export const useCategoriesStore = defineStore("categories", () => {
     }
     error.value = "";
     try {
-      const page = await api<{ document: { sections: { id: string }[] } | null }>("/api/admin/categories/" + categoryId + "/page");
+      const page = await api<{ document: { sections: { id: string; parentId?: string }[] } | null }>("/api/admin/categories/" + categoryId + "/page");
       const saved = page.document?.sections ?? [];
       if (page.document && saved.some((section) => ids.has(section.id))) {
         await api("/api/admin/categories/" + categoryId + "/page", {
           method: "PUT",
           body: JSON.stringify({
             ...page.document,
-            sections: saved.filter((section) => !ids.has(section.id)),
+            sections: saved
+              .filter((section) => !ids.has(section.id))
+              .map((section) => {
+                if (!section.parentId || !ids.has(section.parentId)) {
+                  return section;
+                }
+                const copy = { ...section };
+                delete copy.parentId;
+                return copy;
+              }),
           }),
         });
       }
       outlines.value = {
         ...outlines.value,
-        [categoryId]: current.filter((section) => !ids.has(section.id)),
+        [categoryId]: current
+          .filter((section) => !ids.has(section.id))
+          .map((section) => withoutParent(section, !(section.parentId && ids.has(section.parentId)))),
       };
       removedSection.value = { categoryId, sectionIds: [...ids], ticket: ++removalTicket };
       return true;
@@ -272,6 +294,7 @@ export const useCategoriesStore = defineStore("categories", () => {
       exportSections: (sectionIds: string[]) => Promise<unknown[] | "missing" | "failed">;
       receiveSections: (sections: unknown[], index: number) => Promise<"done" | "failed">;
       renameSection: (sectionId: string, title: string) => Promise<"done" | "missing" | "failed">;
+      arrangeSections: (sections: { id: string; parentId?: string }[]) => Promise<"done" | "missing" | "failed">;
     },
   ): () => void {
     pageBridge = { categoryId, ...bridge };
@@ -495,7 +518,16 @@ export const useCategoriesStore = defineStore("categories", () => {
     if (next.length !== current.length) {
       return false;
     }
-    outlines.value = { ...outlines.value, [categoryId]: next };
+    if (pageBridge?.categoryId === categoryId) {
+      const result = await pageBridge.arrangeSections(next);
+      if (result === "done") {
+        return true;
+      }
+      if (result === "failed") {
+        return false;
+      }
+    }
+    writeOutlines({ ...outlines.value, [categoryId]: next });
     try {
       const page = await api<{ document: { sections: { id: string; parentId?: string }[] } | null }>("/api/admin/categories/" + categoryId + "/page");
       const saved = page.document?.sections ?? [];
@@ -512,7 +544,7 @@ export const useCategoriesStore = defineStore("categories", () => {
         return [copy];
       });
       if (!page.document || sections.length !== saved.length) {
-        outlines.value = { ...outlines.value, [categoryId]: snapshot };
+        writeOutlines({ ...outlines.value, [categoryId]: snapshot });
         return false;
       }
       await api("/api/admin/categories/" + categoryId + "/page", {
@@ -521,7 +553,7 @@ export const useCategoriesStore = defineStore("categories", () => {
       });
       return true;
     } catch (caught) {
-      outlines.value = { ...outlines.value, [categoryId]: snapshot };
+      writeOutlines({ ...outlines.value, [categoryId]: snapshot });
       error.value = message(caught, "Could not update the subtitles.");
       return false;
     }

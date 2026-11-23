@@ -11,7 +11,10 @@ export function sectionParentId(sections: readonly Nestable[], id: string): stri
     return "";
   }
   const parent = byId.get(parentId);
-  const grand = parent?.parentId?.trim() ?? "";
+  if (!parent) {
+    return "";
+  }
+  const grand = parent.parentId?.trim() ?? "";
   if (grand && grand !== parent.id && byId.has(grand)) {
     return "";
   }
@@ -147,4 +150,44 @@ export function reorderWithinLevel<T extends Nestable>(
     return null;
   }
   return placeSectionDrop(sections, [fromId], targetId, "before");
+}
+
+export function sectionArrangementKey(sections: readonly Nestable[]): string {
+  return sections.map((section) => {
+    const parentId = sectionParentId(sections, section.id);
+    return section.id + (parentId ? ">" + parentId : "");
+  }).join("\n");
+}
+
+export function sectionsInArrangement<T extends Nestable>(
+  sections: readonly T[],
+  arranged: readonly Nestable[],
+): T[] | null {
+  if (sections.length !== arranged.length || sections.length === 0) {
+    return null;
+  }
+  const seen = new Set<string>();
+  for (const section of arranged) {
+    if (seen.has(section.id)) {
+      return null;
+    }
+    seen.add(section.id);
+  }
+  if (sections.some((section) => !seen.has(section.id))) {
+    return null;
+  }
+  const byId = new Map(sections.map((section) => [section.id, { ...section }]));
+  return arranged.flatMap((link) => {
+    const section = byId.get(link.id);
+    if (!section) {
+      return [];
+    }
+    const parentId = sectionParentId(arranged, link.id);
+    if (parentId) {
+      section.parentId = parentId;
+    } else {
+      delete section.parentId;
+    }
+    return [section];
+  });
 }

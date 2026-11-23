@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { placeSectionDrop, releaseSection, reorderWithinLevel, sectionRows } from "@tfhub/shared";
+import { placeSectionDrop, releaseSection, reorderWithinLevel, sectionRows, sectionsInArrangement, type Nestable } from "@tfhub/shared";
 
-function names(ids: string[]) {
+function names(ids: string[]): Nestable[] {
   return ids.map((id) => ({ id }));
 }
 
@@ -27,7 +27,7 @@ test("flower shape and aspiral shape become subtitles of singular shape", () => 
 });
 
 test("a subtitle dropped ahead of another subcategory becomes a subcategory again", () => {
-  const page = [
+  const page: Nestable[] = [
     { id: "singular" },
     { id: "flower", parentId: "singular" },
     { id: "radiating" },
@@ -41,7 +41,7 @@ test("a subtitle dropped ahead of another subcategory becomes a subcategory agai
 });
 
 test("a subcategory that already has a subtitle cannot be nested", () => {
-  const page = [
+  const page: Nestable[] = [
     { id: "singular" },
     { id: "flower", parentId: "singular" },
     { id: "radiating" },
@@ -50,7 +50,7 @@ test("a subcategory that already has a subtitle cannot be nested", () => {
 });
 
 test("reordering a subcategory keeps its subtitles underneath", () => {
-  const page = [
+  const page: Nestable[] = [
     { id: "construct" },
     { id: "singular" },
     { id: "flower", parentId: "singular" },
@@ -65,8 +65,28 @@ test("reordering a subcategory keeps its subtitles underneath", () => {
   ]);
 });
 
+test("a saved page keeps its text when it takes the menu order", () => {
+  const saved = [
+    { id: "construct", title: "Construction" },
+    { id: "singular", title: "Singular Form" },
+    { id: "flower", title: "Flower", parentId: "singular" },
+  ];
+  const arranged: Nestable[] = [
+    { id: "singular" },
+    { id: "flower", parentId: "singular" },
+    { id: "construct" },
+  ];
+  const next = sectionsInArrangement(saved, arranged);
+  assert.deepEqual(next?.map((section) => [section.id, section.parentId ?? "", section.title]), [
+    ["singular", "", "Singular Form"],
+    ["flower", "singular", "Flower"],
+    ["construct", "", "Construction"],
+  ]);
+  assert.equal(sectionsInArrangement(saved, [{ id: "singular" }]), null);
+});
+
 test("releasing a subtitle puts it back after that subcategory", () => {
-  const page = [
+  const page: Nestable[] = [
     { id: "singular" },
     { id: "flower", parentId: "singular" },
     { id: "aspiral", parentId: "singular" },

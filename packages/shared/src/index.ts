@@ -87,12 +87,17 @@ export const colorValueSchema = z.object({
   value: z.string().trim().min(1).max(80),
 });
 
+export const pictureDisplaySizeSchema = z.enum(["small", "medium", "large"]);
+
+export type PictureDisplaySize = z.infer<typeof pictureDisplaySizeSchema>;
+
 export const guidelineImageSchema = z.object({
   id: z.string().min(1).max(80),
   storageKey: z.string().regex(/^pages\/[A-Za-z0-9-]+$/),
   originalName: z.string().min(1).max(180),
   contentType: z.enum(["image/jpeg", "image/png", "image/gif", "image/webp"]),
   blockId: z.string().min(1).max(80).optional(),
+  displaySize: pictureDisplaySizeSchema.optional(),
 });
 
 export const guidelineGroupSchema = z.object({
@@ -271,7 +276,7 @@ export const guidelineSectionSchema = z.object({
   kind: z.enum(["files", "text", "combinations"]).default("text"),
   body: z.string().max(32000).default(""),
   images: z.array(guidelineImageSchema).max(12).default([]),
-  files: z.array(guidelineFileSchema).max(40).default([]),
+  files: z.array(guidelineFileSchema).default([]),
   combinations: z.array(guidelineCombinationSchema).max(30).default([]),
   groups: z.array(guidelineGroupSchema).max(40).default([]),
   blocks: z.array(guidelineBlockSchema).max(16).optional(),
@@ -432,7 +437,9 @@ export {
   placeSectionDrop,
   releaseSection,
   reorderWithinLevel,
+  sectionArrangementKey,
   sectionParentId,
   sectionRows,
+  sectionsInArrangement,
 } from "./section-nest.ts";
 export type { Nestable } from "./section-nest.ts";

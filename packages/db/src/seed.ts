@@ -1,28 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import type { AppDatabase } from "./client.ts";
+import { COMPANY_FOLDERS, retiredCompanyFolders } from "./company-folders.ts";
+import { readAppMeta, writeAppMeta } from "./home.ts";
 import { createCategory, deleteCategory } from "./library.ts";
 import { assets, brands, categories, subBrands, users } from "./schema.ts";
 
 export const BRAND_SLUG = "thefork";
 export const BRAND_NAME = "TheFork";
 const LEGACY_SLUG = "harbor-pine";
-
-const COMPANY_FOLDERS = [
-  "Logos",
-  "Color",
-  "Typography",
-  "Graphic Device",
-  "Illustrations",
-  "Art Direction",
-  "Tone of Voice",
-  "Guidelines in PDF",
-  "Full Guidelines in Figma",
-  "Digital Library",
-  "Templates & Other Graphic Resources",
-  "Michelin Co-Branding",
-  "Gift Card",
-];
+const DROPPED_FOLDERS = ["Digital Library", "Templates & Other Graphic Resources"];
+const DROPPED_FOLDERS_KEY = "dropped_company_folders";
 
 const COMPANY_SUB_BRANDS = [
   "TheFork Manager",
@@ -33,21 +21,6 @@ const COMPANY_SUB_BRANDS = [
   "TheFork Festival",
   "TheFork Summer",
 ];
-
-const FOLDER_ALIASES: Record<string, string> = {
-  Colors: "Color",
-  "Co-branded Logos": "Michelin Co-Branding",
-  "Sub-brands": "Michelin Co-Branding",
-  Iconography: "Graphic Device",
-  "Patterns & Graphics": "Graphic Device",
-  Photography: "Digital Library",
-  Textures: "Graphic Device",
-  "Social Media Templates": "Templates & Other Graphic Resources",
-  "Presentation Templates": "Templates & Other Graphic Resources",
-  Documents: "Guidelines in PDF",
-  "Social Media": "Templates & Other Graphic Resources",
-  Campaigns: "Templates & Other Graphic Resources",
-};
 
 const MEMBER_ROLE = "Member";
 const BRAND_TEAM = "Brand";
@@ -179,21 +152,29 @@ async function syncSubBrands(db: AppDatabase, brandId: string) {
   }
 }
 
-async function syncCompanyFolders(db: AppDatabase, brandId: string) {
+async function dropRemovedCompanyFolders(db: AppDatabase, brandId: string) {
+  if ((await readAppMeta(db, DROPPED_FOLDERS_KEY)) === "done") {
+    return;
+  }
   const existing = await db.select().from(categories).where(eq(categories.brandId, brandId));
-  const kept = new Map<string, string>();
+  for (const category of existing) {
+    if ((DROPPED_FOLDERS as readonly string[]).includes(category.name)) {
+      await deleteCategory(db, category.id);
+    }
+  }
+  await writeAppMeta(db, DROPPED_FOLDERS_KEY, "done");
+}
 
-  for (const [index, name] of COMPANY_FOLDERS.entries()) {
-    const match = existing.find((category) => category.name === name);
-    if (match) {
-      await db
-        .update(categories)
-        .set({ parentId: null, sortOrder: index, updatedAt: new Date() })
-        .where(eq(categories.id, match.id));
-      kept.set(name, match.id);
+async function syncCompanyFolders(db: AppDatabase, brandId: string) {
+  await dropRemovedCompanyFolders(db, brandId);
+  const existing = await db.select().from(categories).where(eq(categories.brandId, brandId));
+  const present = new Set(existing.map((category) => category.name));
+  const retired = await retiredCompanyFolders(db);
+  for (const name of COMPANY_FOLDERS) {
+    if (present.has(name) || retired.has(name)) {
       continue;
     }
-    const created = await createCategory(db, {
+    await createCategory(db, {
       brandId,
       parentId: null,
       name,
@@ -201,42 +182,6 @@ async function syncCompanyFolders(db: AppDatabase, brandId: string) {
       icon: "",
       visibility: "visible",
     });
-    await db.update(categories).set({ sortOrder: index }).where(eq(categories.id, created.id));
-    kept.set(name, created.id);
-  }
-
-  const fallbackId = kept.get("Templates & Other Graphic Resources");
-  const current = await db.select().from(categories).where(eq(categories.brandId, brandId));
-  for (const category of current) {
-    if (kept.get(category.name) === category.id) {
-      continue;
-    }
-    const targetName = FOLDER_ALIASES[category.name];
-    const targetId = (targetName ? kept.get(targetName) : undefined) ?? fallbackId;
-    if (!targetId) {
-      continue;
-    }
-    await db
-      .update(assets)
-      .set({ categoryId: targetId, updatedAt: new Date() })
-      .where(eq(assets.categoryId, category.id));
-  }
-
-  const keepIds = new Set(kept.values());
-  for (let pass = 0; pass < 6; pass += 1) {
-    const rows = await db.select().from(categories).where(eq(categories.brandId, brandId));
-    let removed = false;
-    for (const category of rows) {
-      if (keepIds.has(category.id) || rows.some((item) => item.parentId === category.id)) {
-        continue;
-      }
-      if ((await deleteCategory(db, category.id)) === "deleted") {
-        removed = true;
-      }
-    }
-    if (!removed) {
-      break;
-    }
   }
 }
 

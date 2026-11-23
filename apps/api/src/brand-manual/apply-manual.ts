@@ -126,6 +126,7 @@ function plainDocument(document: GuidelinePage): GuidelinePage {
         images: [],
         files: [],
         combinations: [],
+        groups: [],
       })),
   };
 }
@@ -160,6 +161,7 @@ function keptSection(previous: string | null): GuidelinePage["sections"][number]
       images,
       files,
       combinations: [],
+      groups: [],
     };
   } catch {
     return null;
@@ -231,6 +233,7 @@ function placePalette(
     images: [],
     files: links.slice(0, 40),
     combinations: [],
+    groups: [],
   });
   return { ...document, sections };
 }

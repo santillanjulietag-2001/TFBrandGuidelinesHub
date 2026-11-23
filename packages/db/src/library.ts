@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { AppDatabase } from "./client.ts";
+import { retireCompanyFolders } from "./company-folders.ts";
 import { assetFiles, assetTags, assets, brands, categories, guidelinePages, sessions, subBrands, tags, users } from "./schema.ts";
 import { BRAND_SLUG, slugify } from "./seed.ts";
 
@@ -219,6 +220,9 @@ export async function updateCategory(
     updatedAt: new Date(),
   };
   await db.update(categories).set(next).where(eq(categories.id, id));
+  if (current.name !== input.name) {
+    await retireCompanyFolders(db, [current.name]);
+  }
   return { ...current, ...next };
 }
 
@@ -628,6 +632,8 @@ export async function deleteCategory(db: AppDatabase, id: string) {
     return "missing" as const;
   }
   const ids = await categoryTreeIds(db, id);
+  const rows = await db.select({ name: categories.name }).from(categories).where(inArray(categories.id, ids));
+  await retireCompanyFolders(db, rows.map((row) => row.name));
   const updatedAt = new Date();
   for (const categoryId of ids) {
     await db.update(assets).set({ categoryId: null, updatedAt }).where(eq(assets.categoryId, categoryId));
@@ -1189,8 +1195,16 @@ export async function renameAsset(db: AppDatabase, id: string, name: string) {
       updatedAt: new Date(),
     })
     .where(eq(assets.id, id));
+  const originalName = current.file ? fileNameKeepingExtension(current.file.originalName, name) : name;
   if (current.file) {
-    await db.update(assetFiles).set({ originalName: name }).where(eq(assetFiles.assetId, id));
+    await db.update(assetFiles).set({ originalName }).where(eq(assetFiles.assetId, id));
+  }
+  const pages = await db.select().from(guidelinePages);
+  for (const page of pages) {
+    const next = documentWithAssetName(page.document, id, originalName);
+    if (next !== null) {
+      await saveGuidelinePage(db, page.categoryId, next);
+    }
   }
   return getAsset(db, id);
 }
@@ -2088,6 +2102,48 @@ function collectPageAssets(document: string, assetIds: Set<string>, storageKeys:
       }
     }
   }
+}
+
+function fileNameKeepingExtension(currentName: string, nextName: string): string {
+  const base = currentName.split(/[/\\]/).pop() ?? currentName;
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) {
+    return nextName;
+  }
+  const extension = base.slice(dot);
+  if (nextName.toLowerCase().endsWith(extension.toLowerCase())) {
+    return nextName;
+  }
+  return nextName + extension;
+}
+
+function documentWithAssetName(document: string, assetId: string, originalName: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(document);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || !("sections" in parsed) || !Array.isArray(parsed.sections)) {
+    return null;
+  }
+  let changed = false;
+  for (const section of parsed.sections) {
+    if (!section || typeof section !== "object" || !("files" in section) || !Array.isArray(section.files)) {
+      continue;
+    }
+    for (const file of section.files) {
+      if (!file || typeof file !== "object") {
+        continue;
+      }
+      const record = file as { assetId?: unknown; originalName?: unknown };
+      if (record.assetId === assetId && record.originalName !== originalName) {
+        record.originalName = originalName;
+        changed = true;
+      }
+    }
+  }
+  return changed ? JSON.stringify(parsed) : null;
 }
 
 function documentWithoutAssets(document: string, assetIds: Set<string>): string | null {

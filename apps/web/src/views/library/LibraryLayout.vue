@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sectionRows } from "@tfhub/shared";
 import { computed, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { api } from "../../api";
@@ -39,7 +40,7 @@ export type PublicAsset = {
   combination?: { categoryId: string; id: string; label: string; note: string; colorIds: string[] } | null;
 };
 
-export type PublicSection = { id: string; title: string };
+export type PublicSection = { id: string; title: string; parentId?: string };
 
 export type PublicCatalog = {
   categories: Category[];
@@ -147,8 +148,8 @@ onBeforeUnmount(() => {
       class="fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-zinc-200 bg-white md:sticky md:top-0 md:z-0 md:h-screen"
     >
       <div class="flex items-center justify-between px-4 py-4">
-        <p class="text-sm font-semibold text-mint">
-          Library
+        <p class="min-w-0 truncate text-sm font-semibold text-mint">
+          TheFork Brand Guidelines Hub
         </p>
         <button
           class="grid h-8 w-8 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100"
@@ -248,16 +249,17 @@ onBeforeUnmount(() => {
                 class="mb-1 ml-9"
               >
                 <li
-                  v-for="section in sectionsOf(child.id)"
-                  :key="section.id"
+                  v-for="entry in sectionRows(sectionsOf(child.id))"
+                  :key="entry.section.id"
+                  :class="entry.depth ? 'ml-4' : ''"
                 >
                   <router-link
                     class="block truncate rounded-lg px-3 py-1"
-                    :class="folderId === child.id && sectionId === section.id ? 'bg-pea font-semibold text-squid' : 'text-squid/80 hover:bg-parsnip'"
-                    :title="section.title"
-                    :to="{ path: '/library/' + child.id, query: { section: section.id } }"
+                    :class="folderId === child.id && sectionId === entry.section.id ? 'bg-pea font-semibold text-squid' : 'text-squid/80 hover:bg-parsnip'"
+                    :title="entry.section.title"
+                    :to="{ path: '/library/' + child.id, query: { section: entry.section.id } }"
                   >
-                    {{ section.title }}
+                    {{ entry.section.title }}
                   </router-link>
                 </li>
               </ul>
@@ -267,16 +269,17 @@ onBeforeUnmount(() => {
               class="mb-1 ml-9"
             >
               <li
-                v-for="section in sectionsOf(category.id)"
-                :key="section.id"
+                v-for="entry in sectionRows(sectionsOf(category.id))"
+                :key="entry.section.id"
+                :class="entry.depth ? 'ml-4' : ''"
               >
                 <router-link
                   class="block truncate rounded-lg px-3 py-1"
-                  :class="folderId === category.id && sectionId === section.id ? 'bg-pea font-semibold text-squid' : 'text-squid/80 hover:bg-parsnip'"
-                  :title="section.title"
-                  :to="{ path: '/library/' + category.id, query: { section: section.id } }"
+                  :class="folderId === category.id && sectionId === entry.section.id ? 'bg-pea font-semibold text-squid' : 'text-squid/80 hover:bg-parsnip'"
+                  :title="entry.section.title"
+                  :to="{ path: '/library/' + category.id, query: { section: entry.section.id } }"
                 >
-                  {{ section.title }}
+                  {{ entry.section.title }}
                 </router-link>
               </li>
             </ul>
@@ -317,12 +320,20 @@ onBeforeUnmount(() => {
               <BrandMark row />
             </router-link>
           </div>
-          <router-link
-            class="shrink-0 text-sm font-semibold text-mint"
-            to="/admin"
-          >
-            Admin
-          </router-link>
+          <div class="flex shrink-0 items-center gap-4">
+            <router-link
+              class="text-sm font-semibold text-mint"
+              to="/"
+            >
+              Hub
+            </router-link>
+            <router-link
+              class="text-sm font-semibold text-mint"
+              to="/admin"
+            >
+              Admin
+            </router-link>
+          </div>
         </div>
         <div class="px-5 pb-3 sm:px-8">
           <GlobalSearch scope="library" />

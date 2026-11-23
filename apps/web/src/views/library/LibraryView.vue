@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { embedCode, filesForBlock, imagesForBlock, layoutBlocks } from "@tfhub/shared";
+import { embedCode, filesForBlock, imagesForBlock, layoutBlocks, sectionParentId, sectionRows } from "@tfhub/shared";
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { api } from "../../api";
@@ -7,6 +7,7 @@ import ColorBreakdown, { type BreakdownColor } from "../../components/ColorBreak
 import ColorCombinationCard from "../../components/ColorCombinationCard.vue";
 import FileLayoutToggle from "../../components/FileLayoutToggle.vue";
 import ImageLightbox from "../../components/ImageLightbox.vue";
+import PictureTile from "../../components/PictureTile.vue";
 import PdfPreview from "../../components/PdfPreview.vue";
 import RichText from "../../components/RichText.vue";
 import { beginDownload, fileExtension, isPdfFile, openDownload, type DownloadFile } from "../../download";
@@ -33,7 +34,7 @@ type PageFile = {
   groupId?: string;
   blockId?: string;
 };
-type PageImage = { id: string; originalName: string; contentType: string; blockId?: string };
+type PageImage = { id: string; originalName: string; contentType: string; blockId?: string; displaySize?: string };
 type Combination = { id: string; label: string; note: string; colorIds: string[] };
 type PageSection = {
   id: string;
@@ -44,6 +45,7 @@ type PageSection = {
   files: PageFile[];
   combinations: Combination[];
   groups?: FileGroup[];
+  parentId?: string;
 };
 type PageDocument = { intro: string; sections: PageSection[] };
 type ColorSpec = { label: string; value: string };
@@ -127,6 +129,16 @@ const orderedFolders = computed(() => {
 const folderSections = computed(() =>
   catalog?.outlines.find((outline) => outline.categoryId === folderId.value)?.sections ?? [],
 );
+
+const topFolderSections = computed(() =>
+  folderSections.value.filter((section) => sectionParentId(folderSections.value, section.id) === ""),
+);
+
+const arrangedPageSections = computed(() => sectionRows(page.value?.sections ?? []).map((row) => row.section));
+
+function isPageSubtitle(section: { id: string }): boolean {
+  return sectionParentId(page.value?.sections ?? [], section.id) !== "";
+}
 
 const scopeAssets = computed(() => {
   if (simplifiedView.value) {
@@ -1261,12 +1273,12 @@ function bindChrome(): void {
         </button>
       </div>
       <nav
-        v-if="folder && folderSections.length"
+        v-if="folder && topFolderSections.length"
         class="mt-4 flex gap-2 overflow-x-auto sm:flex-wrap sm:overflow-visible"
         aria-label="Sections"
       >
         <router-link
-          v-for="section in folderSections"
+          v-for="section in topFolderSections"
           :key="section.id"
           class="shrink-0 rounded-full px-3 py-1 text-sm sm:shrink"
           :class="sectionId === section.id ? 'bg-pea font-semibold text-squid' : 'text-squid/80 hover:bg-parsnip'"
@@ -1289,10 +1301,11 @@ function bindChrome(): void {
       :text="page.intro"
     />
     <article
-      v-for="section in page?.sections ?? []"
+      v-for="section in arrangedPageSections"
       :id="'section-' + section.id"
       :key="section.id"
-      class="mt-4 scroll-mt-[var(--library-scroll-offset,9rem)] rounded-2xl border border-zinc-200 bg-white p-5 sm:p-6"
+      class="scroll-mt-[var(--library-scroll-offset,9rem)] bg-white"
+      :class="isPageSubtitle(section) ? 'ml-6 mt-2 rounded-xl border border-pea/50 p-4 sm:p-5' : 'mt-4 rounded-2xl border border-zinc-200 p-5 sm:p-6'"
     >
       <template
         v-for="block in layoutBlocks(section)"
@@ -1300,7 +1313,8 @@ function bindChrome(): void {
       >
         <h2
           v-if="block.type === 'title' && block.body.trim()"
-          class="mt-8 border-l-4 border-pea pl-3 text-xl font-semibold first:mt-0"
+          class="border-l-4 border-pea pl-3 font-semibold first:mt-0"
+          :class="isPageSubtitle(section) ? 'mt-6 text-lg' : 'mt-8 text-xl'"
         >
           {{ block.body }}
         </h2>
@@ -1450,44 +1464,16 @@ function bindChrome(): void {
         </div>
         <div
           v-else-if="block.type === 'pictures' && imagesForBlock(section.images, layoutBlocks(section), block.id).length"
-          class="mt-4 grid gap-3 sm:grid-cols-2"
+          class="mt-4 flex flex-wrap items-start gap-3"
         >
-          <button
+          <PictureTile
             v-for="(image, index) in imagesForBlock(section.images, layoutBlocks(section), block.id)"
             :key="image.id"
-            class="relative cursor-zoom-in overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50 text-left"
-            type="button"
-            :aria-label="'View ' + image.originalName + ' larger'"
-            @click="openPictures(imagesForBlock(section.images, layoutBlocks(section), block.id), index)"
-          >
-            <img
-              class="w-full"
-              :src="imageUrl(image.id)"
-              :alt="image.originalName"
-            >
-            <span
-              class="pointer-events-none absolute bottom-2 right-2 grid h-8 w-8 place-items-center rounded-full bg-white/95 text-squid shadow-sm"
-              aria-hidden="true"
-            >
-              <svg
-                class="h-4 w-4"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.75"
-                stroke-linecap="round"
-                aria-hidden="true"
-              >
-                <circle
-                  cx="11"
-                  cy="11"
-                  r="6"
-                />
-                <path d="m20 20-3.5-3.5" />
-                <path d="M11 8.5v5M8.5 11h5" />
-              </svg>
-            </span>
-          </button>
+            :src="imageUrl(image.id)"
+            :alt="image.originalName"
+            :size="image.displaySize"
+            @open="openPictures(imagesForBlock(section.images, layoutBlocks(section), block.id), index)"
+          />
         </div>
         <div
           v-else-if="block.type === 'combinations'"

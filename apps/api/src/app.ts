@@ -12,6 +12,7 @@ import { registerFillerRoutes } from "./routes/filler.ts";
 import { registerHomeRoutes } from "./routes/home.ts";
 import { registerLibraryRoutes } from "./routes/library.ts";
 import type { FileStorage } from "./storage/file-storage.ts";
+import { handleWebRequest } from "./web-files.ts";
 
 export type AppDependencies = {
   sqlite: DatabaseSync;
@@ -19,6 +20,7 @@ export type AppDependencies = {
   storage: FileStorage;
   webOrigin: string;
   cookieSecure: boolean;
+  webRoot?: string;
   complete?: AssistantCompletion;
   fill?: FillerDraft;
 };
@@ -72,6 +74,11 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
     db: dependencies.db,
     storage: dependencies.storage,
   });
+
+  if (dependencies.webRoot) {
+    const webRoot = dependencies.webRoot;
+    app.setNotFoundHandler((request, reply) => handleWebRequest(webRoot, request, reply));
+  }
 
   return app;
 }

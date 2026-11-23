@@ -198,9 +198,16 @@ test("the filler deletes every asset on the named page and keeps the text", asyn
   });
   const brand = await getSampleBrand(db);
   const categories = brand ? await listCategories(db, brand.id) : [];
-  const resources = categories.find((category) => category.name === "Templates & Other Graphic Resources");
   const logos = categories.find((category) => category.name === "Logos");
-  assert.ok(brand && resources && logos);
+  assert.ok(brand && logos);
+  const resources = await createCategory(db, {
+    brandId: brand.id,
+    parentId: null,
+    name: "Templates & Other Graphic Resources",
+    description: "",
+    icon: "",
+    visibility: "visible",
+  });
   const keptFolder = await createCategory(db, {
     brandId: brand.id,
     parentId: null,

@@ -135,6 +135,30 @@ test("asset tabs are optional and keep their name on a file", () => {
   assert.equal(blank.success, false);
 });
 
+test("a subcategory keeps every asset it is given", () => {
+  const files = Array.from({ length: 118 }, (_, index) => ({
+    id: "file-" + index,
+    assetId: "asset-" + index,
+    originalName: "Illustration " + index + ".png",
+    contentType: "image/png",
+    sizeBytes: 10,
+  }));
+  const parsed = guidelinePageSchema.safeParse({
+    intro: "",
+    sections: [{
+      id: "detail",
+      title: "Detail Illustrations",
+      kind: "files",
+      body: "",
+      files,
+    }],
+  });
+  assert.equal(parsed.success, true);
+  if (parsed.success) {
+    assert.equal(parsed.data.sections[0]?.files.length, 118);
+  }
+});
+
 test("asset blocks stay separate so each asset can sit anywhere in the subcategory", () => {
   const parsed = guidelinePageSchema.safeParse({
     intro: "",
@@ -165,6 +189,36 @@ test("asset blocks stay separate so each asset can sit anywhere in the subcatego
   assert.deepEqual(blocks.filter((block) => block.type === "assets").map((block) => block.id), ["block-a", "block-b"]);
   assert.deepEqual(filesForBlock(section.files, blocks, "block-a").map((file) => file.id), ["a", "loose"]);
   assert.deepEqual(filesForBlock(section.files, blocks, "block-b").map((file) => file.id), ["b"]);
+});
+
+test("a picture keeps the display size an admin confirmed", () => {
+  const image = {
+    id: "pinwheel",
+    storageKey: "pages/pinwheel",
+    originalName: "pinwheel.png",
+    contentType: "image/png",
+  };
+  const chosen = guidelinePageSchema.safeParse({
+    intro: "",
+    sections: [{ id: "singular", title: "Singular", kind: "text", images: [{ ...image, displaySize: "small" }] }],
+  });
+  assert.equal(chosen.success, true);
+  if (chosen.success) {
+    assert.equal(chosen.data.sections[0]?.images[0]?.displaySize, "small");
+  }
+  const untouched = guidelinePageSchema.safeParse({
+    intro: "",
+    sections: [{ id: "singular", title: "Singular", kind: "text", images: [image] }],
+  });
+  assert.equal(untouched.success, true);
+  if (untouched.success) {
+    assert.equal(untouched.data.sections[0]?.images[0]?.displaySize, undefined);
+  }
+  const rejected = guidelinePageSchema.safeParse({
+    intro: "",
+    sections: [{ id: "singular", title: "Singular", kind: "text", images: [{ ...image, displaySize: "huge" }] }],
+  });
+  assert.equal(rejected.success, false);
 });
 
 test("a subcategory keeps every title in the order it was arranged", () => {
