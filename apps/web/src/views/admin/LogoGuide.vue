@@ -3846,7 +3846,7 @@ function formatSize(bytes: number): string {
               type="button"
               aria-label="Add subcategory here"
               title="Add subcategory here"
-              @click="insertEmptySection(index)"
+              @click="insertEmptySection(item.id)"
             >
               <svg
                 class="h-4 w-4"
@@ -3862,8 +3862,12 @@ function formatSize(bytes: number): string {
           </div>
           <article
             :id="'section-' + item.id"
-            class="scroll-mt-56 rounded-2xl border border-zinc-200 bg-white p-5"
-            :class="[sectionDropId === item.id ? 'ring-2 ring-mint' : '', draggedSectionId === item.id ? 'opacity-50' : '']"
+            class="scroll-mt-56 bg-white p-5"
+            :class="[
+              isSubtitle(item) ? 'ml-8 rounded-xl border border-pea/50' : 'rounded-2xl border border-zinc-200',
+              sectionDropId === item.id ? 'ring-2 ring-mint' : '',
+              draggedSectionId === item.id ? 'opacity-50' : '',
+            ]"
             @dragover="allowSectionDrop(item.id, $event)"
             @drop="dropSection(item.id, $event)"
           >
@@ -3890,12 +3894,28 @@ function formatSize(bytes: number): string {
           </button>
           <div class="min-w-0 flex-1">
             <p class="text-xs font-medium uppercase tracking-wide text-zinc-400">
-              Subcategory
+              {{ isSubtitle(item) ? "Subtitle" : "Subcategory" }}
             </p>
             <p class="mt-1 text-sm text-zinc-500">
-              Drag this handle to reorder the subcategory. Drag a block handle to reorder its contents. Drag an asset to place it anywhere in the subcategory.
+              {{ isSubtitle(item) ? "This name sits inside the subcategory above." : "Drag this handle to reorder the subcategory. Drag a block handle to reorder its contents. Drag an asset to place it anywhere in the subcategory." }}
             </p>
           </div>
+          <button
+            v-if="!isSubtitle(item)"
+            class="rounded-full border border-zinc-300 px-3 py-1 text-xs font-medium"
+            type="button"
+            @click="addSubtitle(item.id)"
+          >
+            Add subtitle
+          </button>
+          <button
+            v-else
+            class="rounded-full border border-zinc-300 px-3 py-1 text-xs font-medium"
+            type="button"
+            @click="makeSubcategory(item.id)"
+          >
+            Make subcategory
+          </button>
           <button
             class="grid h-8 w-8 shrink-0 place-items-center rounded-md text-zinc-600 hover:bg-zinc-100"
             type="button"
@@ -4752,10 +4772,11 @@ function formatSize(bytes: number): string {
         </button>
       </div>
       <article
-        v-for="item in draft.sections"
+        v-for="item in arrangedSections"
         :id="'section-' + item.id"
         :key="item.id"
-        class="scroll-mt-56 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm"
+        class="scroll-mt-56 bg-white shadow-sm"
+        :class="isSubtitle(item) ? 'ml-8 rounded-xl border border-pea/50 p-4' : 'rounded-2xl border border-zinc-200 p-5'"
       >
         <template
           v-for="block in item.blocks"
@@ -4763,7 +4784,8 @@ function formatSize(bytes: number): string {
         >
           <h3
             v-if="block.type === 'title' && shownTitle(item, block)"
-            class="mt-8 border-l-4 border-pea pl-3 text-lg font-semibold first:mt-0"
+            class="border-l-4 border-pea pl-3 font-semibold first:mt-0"
+            :class="isSubtitle(item) ? 'mt-6 text-base' : 'mt-8 text-lg'"
           >
             {{ shownTitle(item, block) }}
           </h3>
