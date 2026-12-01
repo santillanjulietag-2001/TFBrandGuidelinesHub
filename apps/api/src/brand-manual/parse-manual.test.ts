@@ -126,7 +126,30 @@ test("asset tabs are optional and keep their name on a file", () => {
   if (tabbed.success) {
     assert.equal(tabbed.data.sections[0]?.groups[0]?.name, "CMYK");
     assert.equal(tabbed.data.sections[0]?.files[0]?.groupId, "print");
+    assert.equal(tabbed.data.sections[0]?.groups[0]?.note, undefined);
   }
+
+  const noted = guidelinePageSchema.safeParse({
+    intro: "",
+    sections: [{
+      id: "vertical",
+      title: "Vertical Version",
+      groups: [{ id: "print", name: "CMYK", note: " For print. " }],
+    }],
+  });
+  assert.equal(noted.success, true);
+  if (noted.success) {
+    assert.equal(noted.data.sections[0]?.groups[0]?.note, "For print.");
+  }
+  const tooLong = guidelinePageSchema.safeParse({
+    intro: "",
+    sections: [{
+      id: "vertical",
+      title: "Vertical Version",
+      groups: [{ id: "print", name: "CMYK", note: "x".repeat(601) }],
+    }],
+  });
+  assert.equal(tooLong.success, false);
 
   const blank = guidelinePageSchema.safeParse({
     intro: "",

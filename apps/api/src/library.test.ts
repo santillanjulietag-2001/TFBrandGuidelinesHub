@@ -30,10 +30,8 @@ test("the public library shows published files and hides drafts", async () => {
   });
 
   try {
-    const open = await app.inject({ method: "GET", url: "/api/library" });
-    assert.equal(open.statusCode, 200);
-    const before = open.json() as { categories: { name: string }[]; assets: { name: string }[] };
-    assert.equal(before.assets.some((asset) => asset.name === "Public mark"), false);
+    const closed = await app.inject({ method: "GET", url: "/api/library" });
+    assert.equal(closed.statusCode, 401);
 
     const login = await app.inject({
       method: "POST",
@@ -42,6 +40,11 @@ test("the public library shows published files and hides drafts", async () => {
     });
     const setCookie = login.headers["set-cookie"];
     const session = ((Array.isArray(setCookie) ? setCookie[0] : setCookie) ?? "").split(";")[0] ?? "";
+
+    const open = await app.inject({ method: "GET", url: "/api/library", headers: { cookie: session } });
+    assert.equal(open.statusCode, 200);
+    const before = open.json() as { categories: { name: string }[]; assets: { name: string }[] };
+    assert.equal(before.assets.some((asset) => asset.name === "Public mark"), false);
 
     const categories = await app.inject({
       method: "GET",
@@ -100,7 +103,7 @@ test("the public library shows published files and hides drafts", async () => {
       payload: { name: "Hidden mark", status: "published", categoryId: hidden.json().id },
     });
 
-    const library = await app.inject({ method: "GET", url: "/api/library" });
+    const library = await app.inject({ method: "GET", url: "/api/library", headers: { cookie: session } });
     const body = library.json() as {
       categories: { name: string }[];
       assets: { id: string; name: string; featured: boolean }[];
@@ -111,19 +114,19 @@ test("the public library shows published files and hides drafts", async () => {
     assert.equal(body.assets.some((asset) => asset.name === "Secret draft"), false);
     assert.equal(body.assets.some((asset) => asset.name === "Hidden mark"), false);
 
-    const file = await app.inject({ method: "GET", url: "/api/library/assets/" + publishedId + "/file" });
+    const file = await app.inject({ method: "GET", url: "/api/library/assets/" + publishedId + "/file", headers: { cookie: session } });
     assert.equal(file.statusCode, 200);
     assert.equal(file.body, "hello-public");
     assert.equal(file.headers["cache-control"], "no-store");
 
-    const blocked = await app.inject({ method: "GET", url: "/api/library/assets/" + draftId + "/file" });
+    const blocked = await app.inject({ method: "GET", url: "/api/library/assets/" + draftId + "/file", headers: { cookie: session } });
     assert.equal(blocked.statusCode, 404);
-    const hiddenFile = await app.inject({ method: "GET", url: "/api/library/assets/" + concealed.json().id + "/file" });
+    const hiddenFile = await app.inject({ method: "GET", url: "/api/library/assets/" + concealed.json().id + "/file", headers: { cookie: session } });
     assert.equal(hiddenFile.statusCode, 404);
 
-    const page = await app.inject({ method: "GET", url: "/api/library/categories/" + logos.id + "/page" });
+    const page = await app.inject({ method: "GET", url: "/api/library/categories/" + logos.id + "/page", headers: { cookie: session } });
     assert.equal(page.statusCode, 200);
-    const missing = await app.inject({ method: "GET", url: "/api/library/categories/" + hidden.json().id + "/page" });
+    const missing = await app.inject({ method: "GET", url: "/api/library/categories/" + hidden.json().id + "/page", headers: { cookie: session } });
     assert.equal(missing.statusCode, 404);
 
     const pageBody = {
@@ -146,7 +149,7 @@ test("the public library shows published files and hides drafts", async () => {
       },
     })).statusCode, 200);
 
-    const outlined = await app.inject({ method: "GET", url: "/api/library" });
+    const outlined = await app.inject({ method: "GET", url: "/api/library", headers: { cookie: session } });
     const outlines = outlined.json() as {
       outlines: { categoryId: string; sections: { id: string; title: string }[] }[];
     };
@@ -159,7 +162,7 @@ test("the public library shows published files and hides drafts", async () => {
     const locked = await app.inject({ method: "GET", url: "/api/admin/search" });
     assert.equal(locked.statusCode, 401);
 
-    const publicSearch = await app.inject({ method: "GET", url: "/api/library/search" });
+    const publicSearch = await app.inject({ method: "GET", url: "/api/library/search", headers: { cookie: session } });
     assert.equal(publicSearch.statusCode, 200);
     const publicRecords = publicSearch.json() as { records: { kind: string; title: string; text: string }[] };
     assert.equal(publicRecords.records.some((record) => record.kind === "asset" && record.title === "Public mark"), true);

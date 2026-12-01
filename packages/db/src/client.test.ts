@@ -54,6 +54,12 @@ test("migrations create app_meta and can run twice", () => {
     "0009_creator_from_uploader.sql",
     "0010_asset_deleted_at.sql",
     "0011_category_cover.sql",
+    "0012_simplified_versions.sql",
+    "0013_assistant_questions.sql",
+    "0014_access_requests.sql",
+    "0015_access_passes.sql",
+    "0016_access_request_batch.sql",
+    "0017_access_request_decline_reason.sql",
   ]);
   assert.deepEqual(second, []);
 

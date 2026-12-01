@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   getAssetFileRecord,
   getDownloadFile,
@@ -8,13 +9,22 @@ import {
   getSampleBrand,
   resolveCategoryCover,
   listAssets,
+  findSimplifiedVersionByToken,
+  simplifiedVersionActive,
+  deleteSimplifiedVersion,
+  purgeExpiredSimplifiedVersions,
+  submitAccessRequest,
+  addAccessPass,
+  findAccessRequestByPass,
+  findValidSession,
   readAppMeta,
   listCategories,
   listGuidelineOutlines,
   type AppDatabase,
 } from "@tfhub/db";
-import { guidelinePageSchema } from "@tfhub/shared";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import { accessRequestSchema, guidelinePageSchema } from "@tfhub/shared";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { accessCookie, accessCookieName, hashToken, readCookie } from "../auth/passwords.ts";
 import { sendAssetArchive } from "../asset-archive.ts";
 import { canPreviewFile, contentDisposition, servedContentType } from "../file-response.ts";
 import { searchIndex } from "../search-index.ts";
@@ -23,6 +33,7 @@ import type { FileStorage } from "../storage/file-storage.ts";
 type LibraryOptions = {
   db: AppDatabase;
   storage: FileStorage;
+  cookieSecure: boolean;
 };
 
 type CategoryRow = {
@@ -55,24 +66,148 @@ type PublicAsset = {
   combination: { categoryId: string; id: string; label: string; note: string; colorIds: string[] } | null;
 };
 
+const accessAttempts = new Map<string, { count: number; resetAt: number }>();
+const recipientEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export function registerLibraryRoutes(app: FastifyInstance, options: LibraryOptions): void {
+  app.addHook("onRequest", async (request, reply) => {
+    const path = request.url.split("?")[0] ?? "";
+    if (request.method === "OPTIONS" || !path.startsWith("/api/library")) {
+      return;
+    }
+    await purgeExpiredSimplifiedVersions(options.db);
+    if (await hasReader(request, options.db)) {
+      return;
+    }
+    return reply.code(401).send({ message: "Request access to open the Brand Hub." });
+  });
+
+  app.get("/api/access", async (request) => {
+    await purgeExpiredSimplifiedVersions(options.db);
+    const token = readCookie(request.headers.cookie, accessCookieName);
+    if (!token) {
+      return { status: "none", name: "", declineReason: "" };
+    }
+    const found = await findAccessRequestByPass(options.db, hashToken(token));
+    if (!found) {
+      return { status: "none", name: "", declineReason: "" };
+    }
+    return {
+      status: found.status,
+      name: found.name,
+      declineReason: found.status === "declined" ? found.declineReason : "",
+    };
+  });
+
+  app.post("/api/access", async (request, reply) => {
+    if (tooManyAccessAttempts(request.ip)) {
+      return reply.code(429).send({ message: "Too many requests. Wait a moment and try again." });
+    }
+    recordAccessAttempt(request.ip);
+    const body = accessRequestSchema.safeParse(request.body);
+    if (!body.success) {
+      return reply.code(400).send({ message: "Enter a name and a valid email for each person." });
+    }
+    const email = body.data.email.trim().toLowerCase();
+    const people = readAccessPeople(email, body.data.people ?? []);
+    if (!recipientEmail.test(email)) {
+      return reply.code(400).send({ message: "Enter a valid email." });
+    }
+    if (typeof people === "string") {
+      return reply.code(400).send({ message: people });
+    }
+    return rememberAccess(reply, options, {
+      versionId: null,
+      versionName: "Brand Hub",
+      expiresOn: "",
+      name: body.data.name,
+      email,
+      note: body.data.note ?? "",
+      people,
+    });
+  });
+
   app.get("/api/library/search", async () => {
     return { records: await searchIndex(options.db, "public") };
   });
 
   app.get("/api/share/:token", async (request, reply) => {
     const token = (request.params as { token: string }).token;
+    const catalog = await loadCatalog(options.db);
+    const version = await findSimplifiedVersionByToken(options.db, token);
+    if (version) {
+      if (!simplifiedVersionActive(version.expiresOn)) {
+        await deleteSimplifiedVersion(options.db, version.id);
+        return reply.code(410).send({ message: "This link expired on " + englishDay(version.expiresOn) + "." });
+      }
+      const assets = assetsForVersion(catalog.assets, version.assetIds);
+      const used = new Set(assets.flatMap((asset) => (asset.categoryId ? [asset.categoryId] : [])));
+      return {
+        categories: sharedCategories(catalog.categories, used),
+        assets,
+        share: { name: version.name, expiresOn: version.expiresOn },
+      };
+    }
     const saved = await readAppMeta(options.db, "simplified_share_token");
     if (!saved || saved !== token) {
       return reply.code(404).send({ message: "This link is not available." });
     }
-    const catalog = await loadCatalog(options.db);
     const assets = catalog.assets.filter((asset) => asset.includeInSimplified);
     const used = new Set(assets.flatMap((asset) => (asset.categoryId ? [asset.categoryId] : [])));
     return {
       categories: sharedCategories(catalog.categories, used),
       assets,
+      share: { name: "Simplified", expiresOn: "" },
     };
+  });
+
+  app.post("/api/share/:token/access", async (request, reply) => {
+    if (tooManyAccessAttempts(request.ip)) {
+      return reply.code(429).send({ message: "Too many requests. Wait a moment and try again." });
+    }
+    recordAccessAttempt(request.ip);
+    const token = (request.params as { token: string }).token;
+    const body = accessRequestSchema.safeParse(request.body);
+    if (!body.success) {
+      return reply.code(400).send({ message: "Enter a name and a valid email for each person." });
+    }
+    const email = body.data.email.trim().toLowerCase();
+    const people = readAccessPeople(email, body.data.people ?? []);
+    if (!recipientEmail.test(email)) {
+      return reply.code(400).send({ message: "Enter a valid email." });
+    }
+    if (typeof people === "string") {
+      return reply.code(400).send({ message: people });
+    }
+    const version = await findSimplifiedVersionByToken(options.db, token);
+    if (version) {
+      if (!simplifiedVersionActive(version.expiresOn)) {
+        await deleteSimplifiedVersion(options.db, version.id);
+        return reply.code(410).send({ message: "This link expired on " + englishDay(version.expiresOn) + "." });
+      }
+      return rememberAccess(reply, options, {
+        versionId: version.id,
+        versionName: version.name,
+        expiresOn: version.expiresOn,
+        name: body.data.name,
+        email,
+        note: body.data.note ?? "",
+        people,
+      });
+    }
+    const saved = await readAppMeta(options.db, "simplified_share_token");
+    if (!saved || saved !== token) {
+      return reply.code(404).send({ message: "This link is not available." });
+    }
+    return rememberAccess(reply, options, {
+      versionId: null,
+      versionName: "Simplified",
+      expiresOn: "",
+      name: body.data.name,
+      email,
+      note: body.data.note ?? "",
+      people,
+    });
   });
 
   app.get("/api/library", async (_request, reply) => {
@@ -272,6 +407,101 @@ function visibleCategoryIds(categories: CategoryRow[]): Set<string> {
     }
   }
   return visible;
+}
+
+function assetsForVersion(assets: PublicAsset[], ids: string[]): PublicAsset[] {
+  const wanted = new Set(ids);
+  for (const asset of assets) {
+    if (wanted.has(asset.id) && asset.palette?.role === "group") {
+      for (const memberId of asset.palette.memberIds) {
+        wanted.add(memberId);
+      }
+    }
+  }
+  return assets.filter((asset) => wanted.has(asset.id)).map((asset) => ({ ...asset, includeInSimplified: true }));
+}
+
+function readAccessPeople(
+  email: string,
+  people: { name: string; email: string }[],
+): { name: string; email: string }[] | string {
+  const normalized = people.map((person) => ({
+    name: person.name.trim(),
+    email: person.email.trim().toLowerCase(),
+  }));
+  if (normalized.some((person) => !recipientEmail.test(person.email))) {
+    return "Enter a valid email for each person.";
+  }
+  const emails = [email, ...normalized.map((person) => person.email)];
+  if (new Set(emails).size !== emails.length) {
+    return "Use a different email for each person.";
+  }
+  return normalized;
+}
+
+async function rememberAccess(
+  reply: FastifyReply,
+  options: LibraryOptions,
+  input: {
+    versionId: string | null;
+    versionName: string;
+    expiresOn: string;
+    name: string;
+    email: string;
+    note: string;
+    people: { name: string; email: string }[];
+  },
+): Promise<{
+  outcome: "created" | "pending" | "approved";
+  people: { name: string; email: string }[];
+  already: { name: string; email: string; outcome: "pending" | "approved" }[];
+}> {
+  const result = await submitAccessRequest(options.db, input);
+  const token = randomBytes(32).toString("base64url");
+  await addAccessPass(options.db, result.requestId, hashToken(token));
+  reply.header("set-cookie", accessCookie(token, options.cookieSecure));
+  return { outcome: result.outcome, people: result.people, already: result.already };
+}
+
+async function hasReader(request: FastifyRequest, db: AppDatabase): Promise<boolean> {
+  const adminToken = readCookie(request.headers.cookie);
+  if (adminToken) {
+    const session = await findValidSession(db, hashToken(adminToken));
+    if (session) {
+      return true;
+    }
+  }
+  const token = readCookie(request.headers.cookie, accessCookieName);
+  if (!token) {
+    return false;
+  }
+  const found = await findAccessRequestByPass(db, hashToken(token));
+  return found?.status === "approved";
+}
+
+function tooManyAccessAttempts(ip: string): boolean {
+  const entry = accessAttempts.get(ip);
+  return Boolean(entry && entry.resetAt > Date.now() && entry.count >= 20);
+}
+
+function recordAccessAttempt(ip: string): void {
+  const now = Date.now();
+  const entry = accessAttempts.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    accessAttempts.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 });
+    return;
+  }
+  entry.count += 1;
+}
+
+function englishDay(value: string): string {
+  const [year, month, day] = value.split("-").map(Number);
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(Date.UTC(year ?? 1970, (month ?? 1) - 1, day ?? 1)));
 }
 
 function sharedCategories(categories: CategoryRow[], used: Set<string>) {

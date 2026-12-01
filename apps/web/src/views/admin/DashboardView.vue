@@ -9,6 +9,7 @@ import FavoriteButton from "../../components/FavoriteButton.vue";
 import PeoplePicker from "../../components/PeoplePicker.vue";
 import SimplifiedToggle from "../../components/SimplifiedToggle.vue";
 import FileKindMark from "../../components/FileKindMark.vue";
+import PreviewImage from "../../components/PreviewImage.vue";
 import FileLayoutToggle from "../../components/FileLayoutToggle.vue";
 import NewAssetTile from "../../components/NewAssetTile.vue";
 import { beginDownload, openDownload } from "../../download";
@@ -427,12 +428,12 @@ onMounted(async () => {
               class="h-full w-full"
               :style="{ backgroundColor: swatchHex(asset) }"
             />
-            <img
+            <PreviewImage
               v-else-if="isImage(asset.file)"
               class="h-full w-full object-contain"
               :src="inlineFileSrc('/api/admin/assets/' + asset.id + '/file', asset.file)"
               :alt="asset.name"
-            >
+            />
             <span
               v-else-if="combinationSwatches(asset).length"
               class="flex h-full w-full"

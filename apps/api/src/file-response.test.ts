@@ -90,6 +90,7 @@ test("png and svg files with emoji names preview inline", async () => {
     const publicPreview = await app.inject({
       method: "GET",
       url: "/api/library/assets/" + pngId + "/file?inline=1",
+      headers: { cookie: session },
     });
     assert.equal(publicPreview.statusCode, 200);
     assert.equal(publicPreview.headers["content-type"], "image/png");

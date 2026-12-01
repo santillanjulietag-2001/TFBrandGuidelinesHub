@@ -8,6 +8,8 @@ import BackButton from "../../components/BackButton.vue";
 import BrandMark from "../../components/BrandMark.vue";
 import DownloadPrompt from "../../components/DownloadPrompt.vue";
 import GlobalSearch from "../../components/GlobalSearch.vue";
+import { useSessionStore } from "../../stores/session";
+import LibraryGate from "./LibraryGate.vue";
 
 type Category = {
   id: string;
@@ -42,10 +44,16 @@ export type PublicAsset = {
 
 export type PublicSection = { id: string; title: string; parentId?: string };
 
+export type PublicShare = {
+  name: string;
+  expiresOn: string;
+};
+
 export type PublicCatalog = {
   categories: Category[];
   assets: PublicAsset[];
   outlines: { categoryId: string; sections: PublicSection[] }[];
+  share: PublicShare | null;
   error: string;
   ready: boolean;
 };
@@ -54,17 +62,21 @@ const catalog = reactive<PublicCatalog>({
   categories: [],
   assets: [],
   outlines: [],
+  share: null,
   error: "",
   ready: false,
 });
 
 const route = useRoute();
+const session = useSessionStore();
+const access = ref<"checking" | "none" | "pending" | "approved" | "declined">("checking");
+const accessName = ref("");
+const accessDeclineReason = ref("");
 const menuOpen = ref(false);
 const openIds = ref<string[]>([]);
 const backFallback = computed(() => (
-  route.name === "public-folder" || route.name === "public-simplified" || route.name === "public-assets" ? "/library" : "/"
+  route.name === "public-folder" || route.name === "public-assets" ? "/library" : "/"
 ));
-const simplifiedActive = computed(() => route.name === "public-simplified");
 const assetsActive = computed(() => route.name === "public-assets");
 const folderId = computed(() => (typeof route.params.folderId === "string" ? route.params.folderId : ""));
 const sectionId = computed(() => (typeof route.query.section === "string" ? route.query.section : ""));
@@ -115,17 +127,50 @@ function onKey(event: KeyboardEvent): void {
   }
 }
 
-onMounted(async () => {
-  window.addEventListener("keydown", onKey);
+async function loadCatalog(): Promise<void> {
+  catalog.error = "";
   try {
     const loaded = await api<Pick<PublicCatalog, "categories" | "assets" | "outlines">>("/api/library");
     catalog.categories = loaded.categories;
     catalog.assets = loaded.assets;
     catalog.outlines = loaded.outlines;
+    access.value = "approved";
   } catch (caught) {
     catalog.error = caught instanceof Error ? caught.message : "The library could not be opened.";
   } finally {
     catalog.ready = true;
+  }
+}
+
+async function onResolved(status: "pending" | "approved" | "declined", declineReason = ""): Promise<void> {
+  accessDeclineReason.value = status === "declined" ? declineReason : "";
+  if (status === "approved") {
+    await loadCatalog();
+    return;
+  }
+  access.value = status;
+}
+
+onMounted(async () => {
+  window.addEventListener("keydown", onKey);
+  if (session.status === "unknown") {
+    await session.load();
+  }
+  if (session.user) {
+    await loadCatalog();
+    return;
+  }
+  try {
+    const current = await api<{ status: "none" | "pending" | "approved" | "declined"; name: string; declineReason?: string }>("/api/access");
+    accessName.value = current.name;
+    accessDeclineReason.value = current.status === "declined" ? (current.declineReason ?? "") : "";
+    if (current.status === "approved") {
+      await loadCatalog();
+      return;
+    }
+    access.value = current.status;
+  } catch {
+    access.value = "none";
   }
 });
 
@@ -135,7 +180,23 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-white text-squid md:flex">
+  <p
+    v-if="access === 'checking'"
+    class="px-5 py-8 text-sm text-zinc-500"
+  >
+    Opening…
+  </p>
+  <LibraryGate
+    v-else-if="access !== 'approved'"
+    :status="access"
+    :visitor="accessName"
+    :decline-reason="accessDeclineReason"
+    @resolved="onResolved"
+  />
+  <div
+    v-else
+    class="min-h-screen bg-white text-squid md:flex"
+  >
     <button
       v-if="menuOpen"
       class="fixed inset-0 z-30 bg-squid/40 md:hidden"
@@ -189,13 +250,6 @@ onBeforeUnmount(() => {
           to="/library/assets"
         >
           All assets
-        </router-link>
-        <router-link
-          class="mt-0.5 block rounded-lg px-3 py-2"
-          :class="simplifiedActive ? 'bg-pea font-semibold text-squid' : 'text-squid hover:bg-parsnip'"
-          to="/library/simplified"
-        >
-          Simplified
         </router-link>
         <div
           v-for="category in roots"

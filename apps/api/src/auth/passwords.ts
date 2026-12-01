@@ -4,7 +4,9 @@ import { hash, verify, type Algorithm } from "@node-rs/argon2";
 const ARGON2ID = 2 as Algorithm;
 
 const COOKIE_NAME = "tfhub_admin";
+const ACCESS_COOKIE = "tfhub_access";
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
+const ACCESS_SECONDS = 400 * 24 * 60 * 60;
 
 export async function hashPassword(password: string): Promise<string> {
   return hash(password, {
@@ -52,6 +54,22 @@ export function sessionCookie(token: string, secure: boolean): string {
     "Path=/",
     "SameSite=Lax",
     "Max-Age=" + Math.floor(SESSION_MS / 1000),
+  ];
+  if (secure) {
+    parts.push("Secure");
+  }
+  return parts.join("; ");
+}
+
+export const accessCookieName = ACCESS_COOKIE;
+
+export function accessCookie(token: string, secure: boolean): string {
+  const parts = [
+    ACCESS_COOKIE + "=" + encodeURIComponent(token),
+    "HttpOnly",
+    "Path=/",
+    "SameSite=Lax",
+    "Max-Age=" + ACCESS_SECONDS,
   ];
   if (secure) {
     parts.push("Secure");

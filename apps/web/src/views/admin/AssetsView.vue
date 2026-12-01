@@ -12,7 +12,9 @@ import FileKindMark from "../../components/FileKindMark.vue";
 import FileLayoutToggle from "../../components/FileLayoutToggle.vue";
 import NewAssetTile from "../../components/NewAssetTile.vue";
 import PdfPreview from "../../components/PdfPreview.vue";
+import PreviewImage from "../../components/PreviewImage.vue";
 import PeoplePicker from "../../components/PeoplePicker.vue";
+import SimplifiedShares, { type SimplifiedVersion } from "../../components/SimplifiedShares.vue";
 import SimplifiedToggle from "../../components/SimplifiedToggle.vue";
 import { beginDownload, fileExtension, isPdfFile, openDownload } from "../../download";
 import { archivePath, downloadExtensionLabel, packedFilePath, packedFiles, packedLinks, type PackedFile, zipFileName } from "../../pack";
@@ -117,12 +119,31 @@ const backFallback = computed(() => {
 const foundId = computed(() => (typeof route.query.find === "string" ? route.query.find : ""));
 const draftsView = computed(() => route.name === "drafts");
 const simplifiedView = computed(() => route.name === "simplified");
-const share = ref({ published: false, token: "" });
+const versions = ref<SimplifiedVersion[]>([]);
+const legacyToken = ref("");
+const versionsReady = ref(false);
+const creatingShare = ref(false);
+const copiedToken = ref("");
 const shareBusy = ref(false);
 const simplifiedBusy = ref(false);
-const shareCopied = ref(false);
 const shareError = ref("");
-const shareUrl = computed(() => (share.value.token ? window.location.origin + "/share/" + share.value.token : ""));
+const createdShareUrl = ref("");
+const editingVersionId = computed(() => (simplifiedView.value && typeof route.query.version === "string" ? route.query.version : ""));
+const editingVersion = computed(() => versions.value.find((version) => version.id === editingVersionId.value) ?? null);
+const selectedVersionKey = "tfhub-selected-simplified-version";
+const selectedVersionId = ref(sessionStorage.getItem(selectedVersionKey) ?? "");
+const blankShare = ref(false);
+const selectedVersion = computed(() => versions.value.find((version) => version.id === selectedVersionId.value) ?? null);
+const focusedVersion = computed(() => editingVersion.value ?? selectedVersion.value);
+const latestVersion = computed(() => versions.value.reduce<SimplifiedVersion | null>((latest, version) => {
+  if (!latest || version.createdAt > latest.createdAt) {
+    return version;
+  }
+  return latest;
+}, null));
+const checkboxVersion = computed(() => focusedVersion.value ?? latestVersion.value);
+const simplifiedAssetsVisible = computed(() => !simplifiedView.value || Boolean(focusedVersion.value));
+let versionWrites = Promise.resolve();
 
 watch(folderId, () => {
   pageAssetIds.value = [];
@@ -277,6 +298,7 @@ const visible = computed(() => {
 });
 
 const groups = computed(() => groupRows(visible.value, sort.value));
+const shownGroups = computed(() => (simplifiedAssetsVisible.value ? groups.value : []));
 const visibleAssetIds = computed(() => groups.value.flatMap((group) => group.assets.map((asset) => asset.id)));
 const allVisibleSelected = computed(() =>
   visibleAssetIds.value.length > 0 && visibleAssetIds.value.every((id) => selectedAssetIds.value.includes(id)),
@@ -439,12 +461,19 @@ function listedOnPage(asset: Asset): boolean {
   return pageAssetIds.value.includes(asset.id);
 }
 
+function inSimplified(asset: Asset): boolean {
+  if (checkboxVersion.value) {
+    return checkboxVersion.value.assetIds.includes(asset.id);
+  }
+  return Boolean(asset.includeInSimplified);
+}
+
 function listedHere(asset: Asset): boolean {
   if (asset.tags.includes("download")) {
     return false;
   }
   if (simplifiedView.value) {
-    return Boolean(asset.includeInSimplified) && asset.status !== "archived";
+    return Boolean(focusedVersion.value?.assetIds.includes(asset.id)) && asset.status !== "archived";
   }
   if (draftsView.value) {
     return asset.status === "draft";
@@ -516,11 +545,28 @@ async function setCreator(asset: Asset, creator: string): Promise<void> {
   }
 }
 
+const shareableAssets = computed(() =>
+  assets.value
+    .filter((asset) => asset.status !== "archived" && !asset.tags.includes("download"))
+    .map((asset) => ({ id: asset.id, name: asset.name }))
+    .sort((left, right) => left.name.localeCompare(right.name)),
+);
+
 async function setSimplifiedSelection(includeInSimplified: boolean): Promise<void> {
-  const message = includeInSimplified
-    ? "Add every asset in the hub to the simplified version?"
-    : "Remove every asset from the simplified version?";
+  if (!includeInSimplified && focusedVersion.value) {
+    untickSimplifiedLink(focusedVersion.value, null);
+    return;
+  }
+  const message = focusedVersion.value
+    ? "Add every asset in the hub to this link?"
+    : includeInSimplified
+      ? "Add every asset in the hub to the simplified version?"
+      : "Remove every asset from the simplified version?";
   if (!window.confirm(message)) {
+    return;
+  }
+  if (focusedVersion.value) {
+    saveVersion(focusedVersion.value.id, { assetIds: shareableAssets.value.map((asset) => asset.id) });
     return;
   }
   const previous = assets.value;
@@ -547,6 +593,14 @@ async function setSimplifiedSelection(includeInSimplified: boolean): Promise<voi
 }
 
 async function toggleSimplified(asset: Asset, includeInSimplified: boolean): Promise<void> {
+  if (checkboxVersion.value) {
+    const current = checkboxVersion.value.assetIds;
+    const next = includeInSimplified
+      ? current.includes(asset.id) ? current : [...current, asset.id]
+      : current.filter((id) => id !== asset.id);
+    saveVersion(checkboxVersion.value.id, { assetIds: next });
+    return;
+  }
   const previous = assets.value;
   assets.value = assets.value.map((item) => (item.id === asset.id ? { ...item, includeInSimplified } : item));
   if (openAsset.value?.id === asset.id) {
@@ -1051,6 +1105,16 @@ function clearAssetSelection(): void {
   assetSelectionAnchor.value = "";
 }
 
+function clearPressed(): void {
+  const version = focusedVersion.value;
+  const selected = new Set(selectedAssetIds.value);
+  if (simplifiedView.value && version && version.assetIds.some((id) => selected.has(id))) {
+    untickSimplifiedLink(version, selected);
+    return;
+  }
+  clearAssetSelection();
+}
+
 function toggleAssetSelection(id: string, event: MouseEvent): void {
   event.preventDefault();
   const next = selectSections(
@@ -1225,69 +1289,201 @@ async function removeSelectedAssets(): Promise<void> {
   await deleteAssets(selectedAssets.value);
 }
 
-watch(simplifiedView, () => {
-  void loadShare();
-}, { immediate: true });
-
-async function loadShare(): Promise<void> {
-  if (!simplifiedView.value) {
+watch(selectedVersionId, (id) => {
+  if (id) {
+    sessionStorage.setItem(selectedVersionKey, id);
     return;
   }
+  sessionStorage.removeItem(selectedVersionKey);
+});
+
+watch([versions, versionsReady], () => {
+  if (!versionsReady.value || !selectedVersionId.value) {
+    return;
+  }
+  if (!versions.value.some((version) => version.id === selectedVersionId.value)) {
+    selectedVersionId.value = "";
+  }
+});
+
+watch(simplifiedView, () => {
+  void loadVersions();
+}, { immediate: true });
+
+async function loadVersions(): Promise<void> {
   try {
-    share.value = await api<{ published: boolean; token: string }>("/api/admin/simplified-share");
+    const loaded = await api<{ versions: SimplifiedVersion[]; legacy: { token: string } | null }>("/api/admin/simplified-versions");
+    versions.value = loaded.versions;
+    legacyToken.value = loaded.legacy?.token ?? "";
+    versionsReady.value = true;
   } catch (caught) {
-    shareError.value = caught instanceof Error ? caught.message : "The share link could not be loaded.";
+    if (simplifiedView.value) {
+      shareError.value = caught instanceof Error ? caught.message : "The share links could not be loaded.";
+    }
+    versionsReady.value = true;
   }
 }
 
-async function publishShare(): Promise<void> {
+function saveVersion(
+  id: string,
+  patch: { name?: string; expiresOn?: string; recipients?: { userId: string | null; email: string }[]; assetIds?: string[] },
+): void {
+  const sentAssets = patch.assetIds ? [...patch.assetIds] : null;
+  versions.value = versions.value.map((version) => {
+    if (version.id !== id) {
+      return version;
+    }
+    const expiresOn = patch.expiresOn ?? version.expiresOn;
+    return {
+      ...version,
+      name: patch.name ?? version.name,
+      expiresOn,
+      recipients: patch.recipients
+        ? patch.recipients.map((recipient) => ({
+          userId: recipient.userId,
+          email: recipient.email,
+          name: version.recipients.find((item) => item.email === recipient.email)?.name
+            ?? propsName(recipient.userId, recipient.email),
+        }))
+        : version.recipients,
+      assetIds: patch.assetIds ?? version.assetIds,
+      active: expiresOn >= new Date().toISOString().slice(0, 10),
+    };
+  });
+  versionWrites = versionWrites
+    .then(async () => {
+      const saved = await api<SimplifiedVersion>("/api/admin/simplified-versions/" + id, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      versions.value = versions.value.map((version) => {
+        if (version.id !== saved.id) {
+          return version;
+        }
+        if (sentAssets && version.assetIds.join("\n") !== sentAssets.join("\n")) {
+          return { ...saved, assetIds: version.assetIds };
+        }
+        return saved;
+      });
+      shareError.value = "";
+    })
+    .catch((caught: unknown) => {
+      shareError.value = caught instanceof Error ? caught.message : "This simplified link could not be saved.";
+      return loadVersions();
+    });
+}
+
+function propsName(userId: string | null, email: string): string {
+  return members.value.find((member) => member.id === userId)?.name ?? email;
+}
+
+function openShareDialog(): void {
+  blankShare.value = false;
+  createdShareUrl.value = "";
+  shareError.value = "";
+  creatingShare.value = true;
+}
+
+function openBlankShare(): void {
+  openShareDialog();
+  blankShare.value = true;
+}
+
+async function createVersion(draft: { name: string; expiresOn: string; recipients: { userId: string | null; email: string }[] }): Promise<void> {
   shareBusy.value = true;
   shareError.value = "";
   try {
-    share.value = await api<{ published: boolean; token: string }>("/api/admin/simplified-share", { method: "POST" });
+    const fromScratch = blankShare.value;
+    const saved = await api<SimplifiedVersion>("/api/admin/simplified-versions", {
+      method: "POST",
+      body: JSON.stringify({
+        expiresOn: draft.expiresOn,
+        recipients: draft.recipients,
+        ...(fromScratch ? { assetIds: [] } : {}),
+        ...(draft.name ? { name: draft.name } : {}),
+      }),
+    });
+    await loadVersions();
+    selectedVersionId.value = saved.id;
+    createdShareUrl.value = window.location.origin + "/share/" + saved.token;
   } catch (caught) {
-    shareError.value = caught instanceof Error ? caught.message : "The simplified version could not be published.";
+    shareError.value = caught instanceof Error ? caught.message : "The simplified link could not be created.";
   } finally {
     shareBusy.value = false;
   }
 }
 
-async function copyShare(): Promise<void> {
-  const url = shareUrl.value;
-  if (!url) {
-    return;
+async function removeVersion(id: string): Promise<void> {
+  shareError.value = "";
+  const previous = versions.value;
+  versions.value = versions.value.filter((version) => version.id !== id);
+  if (selectedVersionId.value === id) {
+    selectedVersionId.value = "";
   }
-  let copied = false;
+  if (editingVersionId.value === id) {
+    closeVersion();
+  }
   try {
-    await navigator.clipboard.writeText(url);
-    copied = true;
-  } catch {
-    const input = document.getElementById("simplified-share-url");
-    if (input instanceof HTMLInputElement) {
-      input.focus();
-      input.select();
-      copied = document.execCommand("copy");
-    }
+    await api("/api/admin/simplified-versions/" + id, { method: "DELETE" });
+  } catch (caught) {
+    versions.value = previous;
+    shareError.value = caught instanceof Error ? caught.message : "This simplified link could not be stopped.";
   }
-  shareCopied.value = copied;
-  window.setTimeout(() => {
-    shareCopied.value = false;
-  }, 1200);
 }
 
-async function stopShare(): Promise<void> {
-  if (!window.confirm("Stop sharing this link? The current link will stop working.")) {
-    return;
-  }
+async function stopLegacyShare(): Promise<void> {
   shareBusy.value = true;
   shareError.value = "";
   try {
-    share.value = await api<{ published: boolean; token: string }>("/api/admin/simplified-share", { method: "DELETE" });
+    await api("/api/admin/simplified-share", { method: "DELETE" });
+    legacyToken.value = "";
   } catch (caught) {
     shareError.value = caught instanceof Error ? caught.message : "Sharing could not be stopped.";
   } finally {
     shareBusy.value = false;
   }
+}
+
+function untickSimplifiedLink(version: SimplifiedVersion, drop: Set<string> | null): void {
+  const next = drop ? version.assetIds.filter((id) => !drop.has(id)) : [];
+  if (drop && next.length === version.assetIds.length) {
+    clearAssetSelection();
+    return;
+  }
+  clearAssetSelection();
+  if (next.length > 0) {
+    saveVersion(version.id, { assetIds: next });
+    return;
+  }
+  const label = version.name.trim() || "This simplified version";
+  if (window.confirm(label + " has no assets left. Delete this simplified version completely?")) {
+    void removeVersion(version.id);
+    return;
+  }
+  saveVersion(version.id, { assetIds: [] });
+}
+
+function selectVersion(id: string): void {
+  shareError.value = "";
+  selectedVersionId.value = selectedVersionId.value === id ? "" : id;
+}
+
+function openVersion(id: string): void {
+  shareError.value = "";
+  selectedVersionId.value = id;
+  void router.push({ name: "simplified", query: { ...route.query, version: id } });
+}
+
+watch(editingVersionId, (id) => {
+  if (id) {
+    selectedVersionId.value = id;
+  }
+});
+
+function closeVersion(): void {
+  const query = { ...route.query };
+  delete query.version;
+  void router.push({ name: "simplified", query });
 }
 
 onMounted(async () => {
@@ -1334,13 +1530,13 @@ onBeforeUnmount(() => {
           :fallback="backFallback"
         />
         <h1 class="text-2xl font-semibold tracking-tight">
-          {{ simplifiedView ? "Simplified" : draftsView ? "Drafts" : folderName }}
+          {{ editingVersion ? editingVersion.name : simplifiedView ? "Simplified" : draftsView ? "Drafts" : folderName }}
         </h1>
         <p
           v-if="!previewing"
           class="mt-1 text-sm text-zinc-500"
         >
-          {{ simplifiedView ? "Assets ticked Include in Simplified Version. Publish a link that opens only this set." : draftsView ? "Assets saved before they are published. They stay out of the library until you publish them." : "Your brand's digital home. Upload and maintain all your brand assets in this library." }}
+          {{ editingVersion ? "Change the assets, the last day, and the people for this link." : focusedVersion ? "These are the assets attached to this version." : simplifiedView ? "Create a simplified version with +, then click it to see the assets it includes." : draftsView ? "Assets saved before they are published. They stay out of the library until you publish them." : "Your brand's digital home. Upload and maintain all your brand assets in this library." }}
         </p>
       </div>
       <div class="flex gap-2">
@@ -1372,7 +1568,7 @@ onBeforeUnmount(() => {
       </div>
       </div>
       <div
-        v-if="simplifiedView"
+        v-if="simplifiedView && focusedVersion"
         class="mt-4 max-w-3xl"
       >
         <div class="mb-3 flex flex-wrap gap-2">
@@ -1390,55 +1586,8 @@ onBeforeUnmount(() => {
             :disabled="simplifiedBusy || shareBusy"
             @click="setSimplifiedSelection(false)"
           >
-            Clear simplified
+            Clear this link
           </button>
-        </div>
-        <p
-          v-if="shareError"
-          class="mb-2 text-sm text-red-700"
-          role="alert"
-        >
-          {{ shareError }}
-        </p>
-        <button
-          v-if="!share.published"
-          class="rounded-full bg-pea px-4 py-2 text-sm font-bold tracking-tight text-squid disabled:opacity-60"
-          type="button"
-          :disabled="shareBusy"
-          @click="publishShare"
-        >
-          {{ shareBusy ? "Publishing…" : "Publish simplified version" }}
-        </button>
-        <div
-          v-else
-          class="rounded-2xl border border-zinc-200 bg-white p-4"
-        >
-          <p class="text-sm text-zinc-600">
-            This link opens only the simplified version. It does not open the rest of the library.
-          </p>
-          <div class="mt-3 flex flex-wrap items-center gap-2">
-            <input
-              id="simplified-share-url"
-              class="min-w-0 flex-1 rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-2 text-sm"
-              readonly
-              :value="shareUrl"
-            >
-            <button
-              class="rounded-full bg-pea px-4 py-2 text-sm font-bold tracking-tight text-squid"
-              type="button"
-              @click="copyShare"
-            >
-              {{ shareCopied ? "Copied" : "Copy link" }}
-            </button>
-            <button
-              class="rounded-full border border-zinc-300 bg-white px-4 py-2 text-sm font-medium disabled:opacity-60"
-              type="button"
-              :disabled="shareBusy"
-              @click="stopShare"
-            >
-              Stop sharing
-            </button>
-          </div>
         </div>
       </div>
     </div>
@@ -1506,13 +1655,13 @@ onBeforeUnmount(() => {
                   class="relative flex items-center justify-center overflow-hidden rounded-lg bg-zinc-100"
                   :class="layout === 'list' ? 'h-14 w-32 shrink-0' : 'h-36'"
                 >
-                  <img
+                  <PreviewImage
                     v-if="isImage(asset.file)"
                     class="max-w-full object-contain"
                     :class="layout === 'list' ? 'max-h-10' : 'max-h-32'"
                     :src="assetImageSrc(asset)"
                     :alt="displayName(asset)"
-                  >
+                  />
                   <span
                     v-else-if="combinationSwatches(asset).length"
                     class="flex h-full w-full"
@@ -1567,8 +1716,33 @@ onBeforeUnmount(() => {
       @page-sections="pageSections = $event"
     />
 
+    <SimplifiedShares
+      v-if="simplifiedView && !previewing"
+      v-model:creating="creatingShare"
+      :versions="versions"
+      :legacy-token="legacyToken"
+      :members="people"
+      :assets="shareableAssets"
+      :editing-id="editingVersionId"
+      :selected-id="selectedVersionId"
+      :blank="blankShare"
+      :ready="versionsReady"
+      :busy="shareBusy"
+      :error="shareError"
+      :copied-token="copiedToken"
+      :created-url="createdShareUrl"
+      @create="createVersion"
+      @create-blank="openBlankShare"
+      @update="saveVersion"
+      @remove="removeVersion"
+      @select="selectVersion"
+      @open="openVersion"
+      @close="closeVersion"
+      @stop-legacy="stopLegacyShare"
+    />
+
     <div
-      v-if="!previewing"
+      v-if="!previewing && simplifiedAssetsVisible"
       class="mt-6 flex flex-wrap items-center gap-2"
     >
       <label class="min-w-56 flex-1">
@@ -1672,7 +1846,10 @@ onBeforeUnmount(() => {
         class="scroll-mt-8"
         :class="previewing ? 'mt-10' : ''"
       >
-      <div class="mt-5 flex items-center justify-between gap-3">
+      <div
+        v-if="simplifiedAssetsVisible"
+        class="mt-5 flex items-center justify-between gap-3"
+      >
         <div>
           <h2
             v-if="previewing"
@@ -1685,7 +1862,7 @@ onBeforeUnmount(() => {
             :class="previewing ? 'mt-1' : ''"
           >
             <p>
-              Showing {{ visible.length }} {{ simplifiedView ? (visible.length === 1 ? "simplified asset" : "simplified assets") : draftsView ? (visible.length === 1 ? "draft" : "drafts") : (visible.length === 1 ? "asset" : "assets") }}
+              Showing {{ visible.length }} {{ focusedVersion ? (visible.length === 1 ? "asset in this link" : "assets in this link") : draftsView ? (visible.length === 1 ? "draft" : "drafts") : (visible.length === 1 ? "asset" : "assets") }}
             </p>
             <button
               v-if="!previewing && visible.length"
@@ -1741,8 +1918,9 @@ onBeforeUnmount(() => {
           <button
             class="rounded-lg px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-100 disabled:opacity-50"
             type="button"
-            :disabled="duplicatingAsset || deletingAssets"
-            @click="clearAssetSelection"
+            :disabled="duplicatingAsset || deletingAssets || shareBusy"
+            :title="simplifiedView && focusedVersion ? 'Untick the selected assets from ' + focusedVersion.name : 'Clear selection'"
+            @click="clearPressed"
           >
             Clear
           </button>
@@ -1759,14 +1937,14 @@ onBeforeUnmount(() => {
       @files="receiveFiles"
     />
     <p
-      v-else-if="!error && visible.length === 0"
+      v-else-if="simplifiedAssetsVisible && !error && visible.length === 0"
       class="mt-8 text-sm text-zinc-500"
     >
-      {{ previewing ? "No assets in this folder." : simplifiedView ? "No simplified assets yet. Open an asset and tick Include in Simplified Version." : "No assets match this view." }}
+      {{ previewing ? "No assets in this folder." : focusedVersion ? "This version has no assets yet. Use Select all assets, or Edit, to attach some." : "No assets match this view." }}
     </p>
 
     <div
-      v-for="(group, groupIndex) in groups"
+      v-for="(group, groupIndex) in shownGroups"
       v-show="!(offerUpload && placedCount === 0)"
       :key="group.id"
       class="mt-8"
@@ -1856,13 +2034,13 @@ onBeforeUnmount(() => {
                   class="h-full w-full"
                   :style="{ backgroundColor: swatchHex(asset) }"
                 />
-                <img
+                <PreviewImage
                   v-else-if="isImage(asset.file)"
                   class="h-full w-full"
                   :class="layout === 'list' ? 'object-contain' : 'object-cover'"
                   :src="assetImageSrc(asset)"
                   :alt="displayName(asset)"
-                >
+                />
                 <span
                   v-else-if="asset.palette?.role === 'group' && paletteMembers(asset).length"
                   class="flex h-full w-full"
@@ -1928,12 +2106,6 @@ onBeforeUnmount(() => {
                     </template>
                   </p>
                   <AssetDate :value="asset.createdAt" />
-                  <SimplifiedToggle
-                    v-if="!previewing"
-                    class="mt-2"
-                    :checked="Boolean(asset.includeInSimplified)"
-                    @change="toggleSimplified(asset, $event)"
-                  />
                   <PeoplePicker
                     v-if="!previewing"
                     class="mt-2"
@@ -1975,8 +2147,8 @@ onBeforeUnmount(() => {
                     v-if="!previewing && simplifiedView"
                     class="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
                     type="button"
-                    aria-label="Remove from simplified"
-                    title="Remove from simplified"
+                    :aria-label="focusedVersion ? 'Remove from ' + focusedVersion.name : 'Remove from simplified'"
+                    :title="focusedVersion ? 'Remove from ' + focusedVersion.name : 'Remove from simplified'"
                     @click="toggleSimplified(asset, false)"
                   >
                     <svg
@@ -2033,6 +2205,13 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
               </div>
+              <SimplifiedToggle
+                v-if="!previewing"
+                class="mt-2 px-1"
+                :checked="inSimplified(asset)"
+                :label="checkboxVersion?.name"
+                @change="toggleSimplified(asset, $event)"
+              />
               <ul
                 v-if="asset.colors?.length"
                 class="mt-3 space-y-1 border-t border-zinc-100 px-1 pt-3"
@@ -2147,7 +2326,8 @@ onBeforeUnmount(() => {
               <SimplifiedToggle
                 v-if="!previewing"
                 class="mt-2"
-                :checked="Boolean(openAsset.includeInSimplified)"
+                :checked="inSimplified(openAsset)"
+                :label="checkboxVersion?.name"
                 @change="toggleSimplified(openAsset, $event)"
               />
               <PeoplePicker
@@ -2192,7 +2372,8 @@ onBeforeUnmount(() => {
                     </h4>
                     <SimplifiedToggle
                       v-if="!previewing"
-                      :checked="Boolean(member.includeInSimplified)"
+                      :checked="inSimplified(member)"
+                      :label="checkboxVersion?.name"
                       @change="toggleSimplified(member, $event)"
                     />
                     <AssetDate :value="member.createdAt" />

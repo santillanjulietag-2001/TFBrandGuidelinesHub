@@ -13,6 +13,7 @@ import { registerHomeRoutes } from "./routes/home.ts";
 import { registerLibraryRoutes } from "./routes/library.ts";
 import type { FileStorage } from "./storage/file-storage.ts";
 import { handleWebRequest } from "./web-files.ts";
+import type { MailConfig, MailSender } from "./mail.ts";
 
 export type AppDependencies = {
   sqlite: DatabaseSync;
@@ -23,6 +24,8 @@ export type AppDependencies = {
   webRoot?: string;
   complete?: AssistantCompletion;
   fill?: FillerDraft;
+  mail?: MailConfig;
+  sendMail?: MailSender;
 };
 
 export function buildApp(dependencies: AppDependencies): FastifyInstance {
@@ -55,10 +58,20 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
     db: dependencies.db,
     cookieSecure: dependencies.cookieSecure,
     storage: dependencies.storage,
+    webOrigin: dependencies.webOrigin,
+    mail: dependencies.mail ?? {
+      smtpHost: "",
+      smtpPort: 587,
+      smtpUser: "",
+      smtpPassword: "",
+      mailFrom: "",
+    },
+    sendMail: dependencies.sendMail,
   });
   registerLibraryRoutes(app, {
     db: dependencies.db,
     storage: dependencies.storage,
+    cookieSecure: dependencies.cookieSecure,
   });
   registerAssistantRoutes(app, {
     db: dependencies.db,

@@ -15,7 +15,7 @@ import RichTextEditor from "../../components/RichTextEditor.vue";
 import SwatchStrip from "../../components/SwatchStrip.vue";
 import { beginDownload, fileExtension, isPdfFile, openDownload, type DownloadFile } from "../../download";
 import { archivePath, downloadExtensionLabel, packedFilePath, packedFiles, zipFileName, type PackedFile } from "../../pack";
-import { ensureTypeTab, filesForTab, MAX_FILE_TABS, tabsForFiles } from "../../file-groups";
+import { ensureTypeTab, filesForTab, MAX_FILE_TABS, noteForTabName, retargetTabNote, shareTabNotes, TAB_NOTE_MAX, tabsForFiles, writeTabNote } from "../../file-groups";
 import { inlineFileSrc, isPreviewImage } from "../../file-url";
 import { canAddSectionImage, copiedPictureDisplaySize, copiedPictureFile, onCopiedPicture, picturePasteFile, storeCopiedPicture } from "../../picture-clipboard";
 import { pictureDropSlot, placePicture } from "../../picture-order";
@@ -40,7 +40,7 @@ type PageFile = {
   groupId?: string;
   blockId?: string;
 };
-type PageGroup = { id: string; name: string };
+type PageGroup = { id: string; name: string; note?: string };
 type ColorCombinationLink = { categoryId: string; id: string; label: string; note: string; colorIds: string[] };
 type LibraryAsset = {
   id: string;
@@ -427,7 +427,12 @@ function normalize(page: PageDocument): PageDocument {
         })),
         groups: (item.groups ?? [])
           .filter((group) => group?.id)
-          .map((group) => ({ id: group.id, name: group.name ?? "" }))
+          .map((group) => {
+            const note = (group.note ?? "").trim().slice(0, TAB_NOTE_MAX);
+            return note
+              ? { id: group.id, name: group.name ?? "", note }
+              : { id: group.id, name: group.name ?? "" };
+          })
           .slice(0, 40),
         blocks: [],
       };
@@ -446,6 +451,7 @@ function normalize(page: PageDocument): PageDocument {
       delete section.parentId;
     }
   }
+  shareTabNotes(built);
   return {
     intro: page.intro ?? "",
     sections: sectionRows(built).map((row) => row.section),
@@ -1532,6 +1538,20 @@ function activeGroupId(section: PageSection, blockId: string): string {
   return current && section.groups.some((group) => group.id === current) ? current : "";
 }
 
+function activeNamedGroup(section: PageSection, blockId: string): PageGroup | null {
+  const id = activeGroupId(section, blockId);
+  if (!id || namingGroupId.value === id) {
+    return null;
+  }
+  const group = section.groups.find((item) => item.id === id) ?? null;
+  return group?.name.trim() ? group : null;
+}
+
+function onTabNote(name: string, event: Event): void {
+  const value = event.target instanceof HTMLTextAreaElement ? event.target.value : "";
+  writeTabNote(draft.value.sections, name, value);
+}
+
 function blockFiles(section: PageSection, blockId: string): PageFile[] {
   return filesForBlock(section.files, section.blocks, blockId);
 }
@@ -1574,6 +1594,13 @@ function withActiveGroup(file: PageFile, section: PageSection, blockId = ""): Pa
   }
   if (placed.groupId) {
     next.groupId = placed.groupId;
+    const created = section.groups.find((item) => item.id === placed.groupId);
+    if (created && !(created.note ?? "").trim()) {
+      const shared = noteForTabName(draft.value.sections, created.name, created.id);
+      if (shared) {
+        created.note = shared;
+      }
+    }
     return next;
   }
   delete next.groupId;
@@ -1668,10 +1695,12 @@ function commitGroup(section: PageSection, blockId: string, group: PageGroup): v
     focusGroupInput(group.id);
     return;
   }
+  const previousName = namingGroupBackup.value;
   group.name = name;
   namingGroupId.value = "";
   namingGroupBackup.value = "";
   error.value = "";
+  retargetTabNote(draft.value.sections, group.id, previousName);
   if (blockId) {
     selectGroup(blockId, group.id);
   }
@@ -2706,7 +2735,14 @@ function cleanPage(page: PageDocument): PageDocument {
         .join("\n\n")
         .slice(0, 32000);
       const groups = section.groups
-        .map((group) => ({ id: group.id, name: group.name.trim().slice(0, 40) }))
+        .map((group) => {
+          const note = (group.note ?? "").trim().slice(0, TAB_NOTE_MAX);
+          return {
+            id: group.id,
+            name: group.name.trim().slice(0, 40),
+            ...(note ? { note } : {}),
+          };
+        })
         .filter((group) => group.name)
         .slice(0, 40);
       const groupIds = new Set(groups.map((group) => group.id));
@@ -4731,8 +4767,28 @@ function formatSize(bytes: number): string {
             v-if="item.groups.length"
             class="mb-3 text-xs text-zinc-500"
           >
-            {{ activeGroupId(item, block.id) ? "Files added here are marked with this tab." : "Every file is listed here. A file you add is placed in a tab for its type." }}
+            {{ activeGroupId(item, block.id) ? "Files added here are marked with this tab." : "Every file is listed here. A file you add is placed in a tab for its type. Select a tab to explain what it is." }}
           </p>
+          <label
+            v-if="activeNamedGroup(item, block.id)"
+            class="mb-3 block"
+          >
+            <span class="text-sm font-medium text-zinc-700">
+              Explain {{ activeNamedGroup(item, block.id)?.name }}
+              <span class="font-normal text-zinc-400">(optional)</span>
+            </span>
+            <textarea
+              class="mt-1 w-full resize-y rounded-xl border border-zinc-300 px-3 py-2 text-sm font-normal"
+              rows="2"
+              :maxlength="TAB_NOTE_MAX"
+              :placeholder="'What is ' + (activeNamedGroup(item, block.id)?.name ?? 'this tab') + ' for? People who are not designers will read this.'"
+              :value="activeNamedGroup(item, block.id)?.note ?? ''"
+              @input="onTabNote(activeNamedGroup(item, block.id)?.name ?? '', $event)"
+            />
+            <span class="mt-1 block text-xs text-zinc-500">
+              The same text is used on every {{ activeNamedGroup(item, block.id)?.name }} tab.
+            </span>
+          </label>
           <div
             v-if="blockFiles(item, block.id).length"
             class="mb-3 flex flex-wrap items-center gap-2"

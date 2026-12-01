@@ -394,6 +394,7 @@ test("an admin can sign in, reorder categories, and create an asset", async () =
     const archive = await app.inject({
       method: "GET",
       url: "/api/library/assets/" + pack.json().id + "/archive",
+      headers: { cookie: session },
     });
     assert.equal(archive.statusCode, 200);
     assert.equal(archive.headers["content-disposition"], "attachment; filename=\"Valizas.zip\"");
@@ -405,6 +406,7 @@ test("an admin can sign in, reorder categories, and create an asset", async () =
     const oneFile = await app.inject({
       method: "GET",
       url: "/api/library/assets/" + pack.json().id + "/downloads/black-otf/file",
+      headers: { cookie: session },
     });
     assert.equal(oneFile.statusCode, 200);
     assert.equal(oneFile.body, "otf-black");
@@ -444,6 +446,7 @@ test("an admin can sign in, reorder categories, and create an asset", async () =
     const missingDownload = await app.inject({
       method: "GET",
       url: "/api/library/assets/" + pack.json().id + "/downloads/black-otf/file",
+      headers: { cookie: session },
     });
     assert.equal(missingDownload.statusCode, 404);
 
@@ -510,7 +513,7 @@ test("an admin can sign in, reorder categories, and create an asset", async () =
     });
     assert.equal(rejectedLink.statusCode, 400);
 
-    const catalog = await app.inject({ method: "GET", url: "/api/library" });
+    const catalog = await app.inject({ method: "GET", url: "/api/library", headers: { cookie: session } });
     const publishedLink = catalog.json().assets.find((item: { id: string }) => item.id === linked.json().id);
     assert.equal(publishedLink.link, "https://www.figma.com/file/brand");
   } finally {
@@ -648,7 +651,7 @@ test("a palette file splits into one asset per color and stays one group", async
     const colorFolder = (folders.json() as { id: string; cover: string; coverAssetId: string }[]).find((item) => item.id === color.id);
     assert.equal(colorFolder?.cover, "palette");
     assert.equal(colorFolder?.coverAssetId, body.palette.id);
-    const library = await app.inject({ method: "GET", url: "/api/library" });
+    const library = await app.inject({ method: "GET", url: "/api/library", headers: { cookie: session } });
     const publicColor = (library.json().categories as { id: string; cover: string; coverAssetId: string }[]).find((item) => item.id === color.id);
     assert.equal(publicColor?.cover, "palette");
     assert.equal(publicColor?.coverAssetId, body.palette.id);

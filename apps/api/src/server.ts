@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { createSqliteDatabase, ensureAdmin, ensureBrandTeam, pingDatabase, runMigrations, seedSampleBrand, syncAllCombinationAssets } from "@tfhub/db";
+import { createSqliteDatabase, ensureAdmin, ensureBrandTeam, pingDatabase, purgeExpiredSimplifiedVersions, runMigrations, seedSampleBrand, syncAllCombinationAssets } from "@tfhub/db";
 import { openAiAssistant } from "./assistant/model.ts";
 import { openAiFiller } from "./filler/model.ts";
 import { applyBrandBookPages } from "./brand-book.ts";
@@ -10,6 +10,7 @@ import { hashPassword } from "./auth/passwords.ts";
 import { buildApp } from "./app.ts";
 import { assertDirectoryAvailable, loadConfig, migrationsFolder } from "./config.ts";
 import { seedVolumeFromSnapshot } from "./seed-volume.ts";
+import { createMailer } from "./mail.ts";
 import { createFileStorage } from "./storage/create-file-storage.ts";
 
 const config = loadConfig();
@@ -55,12 +56,33 @@ await ensureBrandTeam(db, {
 const storage = createFileStorage(config.storageDriver, config.storagePath);
 await ensureColorPalettes(db, sqlite, storage);
 await syncAllCombinationAssets(db);
+await purgeExpiredSimplifiedVersions(db);
+const expirySweep = setInterval(() => {
+  void purgeExpiredSimplifiedVersions(db).catch((error: unknown) => {
+    console.error(error);
+  });
+}, 60 * 60 * 1000);
+expirySweep.unref();
 const app = buildApp({
   sqlite,
   db,
   storage,
   webOrigin: config.webOrigin,
   cookieSecure: config.cookieSecure,
+  mail: {
+    smtpHost: config.smtpHost,
+    smtpPort: config.smtpPort,
+    smtpUser: config.smtpUser,
+    smtpPassword: config.smtpPassword,
+    mailFrom: config.mailFrom,
+  },
+  sendMail: createMailer({
+    smtpHost: config.smtpHost,
+    smtpPort: config.smtpPort,
+    smtpUser: config.smtpUser,
+    smtpPassword: config.smtpPassword,
+    mailFrom: config.mailFrom,
+  }),
   webRoot: config.webRoot || undefined,
   complete: config.assistantApiKey
     ? openAiAssistant({
@@ -79,6 +101,7 @@ const app = buildApp({
 });
 
 const close = async () => {
+  clearInterval(expirySweep);
   await app.close();
   sqlite.close();
 };

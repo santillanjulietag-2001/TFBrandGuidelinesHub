@@ -13,6 +13,8 @@ import HomeSettingsView from "../views/admin/HomeSettingsView.vue";
 import LoginView from "../views/admin/LoginView.vue";
 import ProfileView from "../views/admin/ProfileView.vue";
 import HomeView from "../views/HomeView.vue";
+import AccessRequestsView from "../views/admin/AccessRequestsView.vue";
+import AccessRequestView from "../views/library/AccessRequestView.vue";
 import LibraryLayout from "../views/library/LibraryLayout.vue";
 import LibraryView from "../views/library/LibraryView.vue";
 import ShareLayout from "../views/library/ShareLayout.vue";
@@ -26,7 +28,7 @@ export const router = createRouter({
       component: LibraryLayout,
       children: [
         { path: "", name: "public-library", component: LibraryView },
-        { path: "simplified", name: "public-simplified", component: LibraryView },
+        { path: "simplified", redirect: { name: "public-library" } },
         { path: "assets", name: "public-assets", component: LibraryView },
         { path: ":folderId", name: "public-folder", component: LibraryView },
       ],
@@ -36,6 +38,7 @@ export const router = createRouter({
       component: ShareLayout,
       children: [
         { path: "", name: "share-simplified", component: LibraryView },
+        { path: "request", name: "share-access", component: AccessRequestView },
       ],
     },
     { path: "/admin/login", name: "login", component: LoginView },
@@ -49,6 +52,7 @@ export const router = createRouter({
         { path: "favorites", redirect: { name: "simplified" } },
         { path: "drafts", name: "drafts", component: AssetsView },
         { path: "deleted", name: "deleted-assets", component: DeletedAssetsView },
+        { path: "access", name: "access", component: AccessRequestsView },
         { path: "assistant", name: "assistant", component: AssistantView },
         { path: "filler", name: "filler", component: FillerView },
         { path: "dashboard", name: "dashboard", component: DashboardView },

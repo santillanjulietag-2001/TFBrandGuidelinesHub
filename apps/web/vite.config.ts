@@ -12,6 +12,8 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 5173,
     strictPort: true,
+    // Quick Cloudflare tunnels present a *.trycloudflare.com host.
+    allowedHosts: [".trycloudflare.com"],
     fs: {
       strict: true,
       // Vite allows files inside the repository during development.

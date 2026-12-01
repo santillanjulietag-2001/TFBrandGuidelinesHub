@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { placeSectionDrop, sectionRows } from "@tfhub/shared";
 import { storeToRefs } from "pinia";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { api } from "../../api";
 import { sectionInsertIndex, selectSections } from "../../section-selection";
 import { adminSidebarMax, adminSidebarMin, clampAdminSidebarWidth, storedAdminSidebarWidth } from "../../sidebar-width";
 import { useCategoriesStore, type LibraryCategory, type PageSectionLink } from "../../stores/categories";
@@ -180,6 +181,19 @@ const assistantActive = computed(() => route.name === "assistant");
 const fillerActive = computed(() => route.name === "filler");
 const homeActive = computed(() => route.name === "home-settings");
 const simplifiedActive = computed(() => route.name === "simplified");
+const accessActive = computed(() => route.name === "access");
+const pendingAccess = ref(0);
+
+async function refreshAccessCount(): Promise<void> {
+  try {
+    const loaded = await api<{ pending: number }>("/api/admin/access-requests");
+    pendingAccess.value = loaded.pending;
+  } catch {
+    pendingAccess.value = 0;
+  }
+}
+
+provide("refreshAccessCount", refreshAccessCount);
 const libraryActive = computed(() => route.path === "/admin" || route.path.startsWith("/admin/assets") || route.path.startsWith("/admin/palettes"));
 
 function siblingsOf(category: LibraryCategory): LibraryCategory[] {
@@ -230,6 +244,10 @@ function openLibrary(folder = ""): void {
 
 function openSimplified(): void {
   void router.push({ name: "simplified" });
+}
+
+function openAccess(): void {
+  void router.push({ name: "access" });
 }
 
 function openDrafts(): void {
@@ -906,6 +924,7 @@ onMounted(async () => {
   window.addEventListener("resize", onViewportResize);
   await library.load();
   void library.loadOutlines();
+  void refreshAccessCount();
   if (openIds.value.length === 0) {
     openIds.value = roots.value.map((category) => category.id);
   }
@@ -1139,6 +1158,36 @@ onBeforeUnmount(() => {
             />
           </svg>
           Simplified
+        </button>
+        <button
+          class="mt-1 flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left"
+          :class="accessActive ? 'bg-mint font-semibold text-parsnip' : 'text-squid hover:bg-parsnip'"
+          type="button"
+          :aria-label="pendingAccess ? 'Access, ' + pendingAccess + ' waiting' : 'Access'"
+          @click="openAccess"
+        >
+          <svg
+            class="h-4 w-4"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M8 2.2a2.3 2.3 0 0 1 2.3 2.3v.7h.9a1.3 1.3 0 0 1 1.3 1.3v5.2a1.3 1.3 0 0 1-1.3 1.3H4.8a1.3 1.3 0 0 1-1.3-1.3V6.5a1.3 1.3 0 0 1 1.3-1.3h.9v-.7A2.3 2.3 0 0 1 8 2.2Z"
+              stroke="currentColor"
+              stroke-width="1.4"
+            />
+            <path
+              d="M6.4 5.2h3.2v-.7a1.6 1.6 0 0 0-3.2 0v.7Z"
+              stroke="currentColor"
+              stroke-width="1.4"
+            />
+          </svg>
+          <span class="min-w-0 flex-1">Access</span>
+          <span
+            v-if="pendingAccess"
+            class="rounded-full bg-pea px-2 py-0.5 text-xs font-bold text-squid"
+          >{{ pendingAccess > 9 ? "9+" : pendingAccess }}</span>
         </button>
         <button
           class="mt-1 flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left"

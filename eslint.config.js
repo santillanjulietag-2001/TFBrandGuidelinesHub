@@ -15,6 +15,7 @@ export default tseslint.config(
       globals: {
         Event: "readonly",
         File: "readonly",
+        HTMLElement: "readonly",
         HTMLInputElement: "readonly",
         KeyboardEvent: "readonly",
         confirm: "readonly",

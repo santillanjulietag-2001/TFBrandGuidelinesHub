@@ -103,6 +103,7 @@ export const guidelineImageSchema = z.object({
 export const guidelineGroupSchema = z.object({
   id: z.string().min(1).max(80),
   name: z.string().trim().min(1).max(40),
+  note: z.string().trim().max(600).optional(),
 });
 
 export const guidelineFileSchema = z.object({
@@ -307,6 +308,36 @@ export const assetFeaturedSchema = z.object({
 
 export const assetSimplifiedSchema = z.object({
   includeInSimplified: z.boolean(),
+});
+
+export const simplifiedRecipientSchema = z.object({
+  userId: z.string().trim().min(1).max(80).nullable().optional(),
+  email: z.string().trim().max(180).optional(),
+  name: z.string().trim().max(180).optional(),
+});
+
+export const simplifiedVersionWriteSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  expiresOn: z.string().trim().optional(),
+  recipients: z.array(simplifiedRecipientSchema).max(80).optional(),
+  assetIds: z.array(z.string().trim().min(1).max(80)).max(8000).optional(),
+});
+
+export const accessRequestPersonSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  email: z.string().trim().max(180),
+});
+
+export const accessRequestSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  email: z.string().trim().max(180),
+  note: z.string().trim().max(600).optional(),
+  people: z.array(accessRequestPersonSchema).max(20).optional(),
+});
+
+export const accessRequestStatusSchema = z.object({
+  status: z.enum(["pending", "approved", "declined"]),
+  reason: z.string().trim().max(600).optional(),
 });
 
 export const assetCreatorSchema = z.object({

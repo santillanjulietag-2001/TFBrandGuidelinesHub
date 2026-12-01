@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { embedCode, filesForBlock, imagesForBlock, layoutBlocks, sectionParentId, sectionRows } from "@tfhub/shared";
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRoute } from "vue-router";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { api } from "../../api";
+import { canOpenBrandHub } from "../../hub-access";
 import ColorBreakdown, { type BreakdownColor } from "../../components/ColorBreakdown.vue";
 import ColorCombinationCard from "../../components/ColorCombinationCard.vue";
 import FileLayoutToggle from "../../components/FileLayoutToggle.vue";
 import ImageLightbox from "../../components/ImageLightbox.vue";
 import PictureTile from "../../components/PictureTile.vue";
+import PreviewImage from "../../components/PreviewImage.vue";
 import PdfPreview from "../../components/PdfPreview.vue";
 import RichText from "../../components/RichText.vue";
 import { beginDownload, fileExtension, isPdfFile, openDownload, type DownloadFile } from "../../download";
@@ -66,7 +68,9 @@ type Preview = {
 };
 
 const catalog = inject<PublicCatalog>("publicCatalog");
+const hubOpen = inject<Ref<boolean>>("hubOpen", ref(false));
 const route = useRoute();
+const router = useRouter();
 const layout = useFileLayout();
 const page = ref<PageDocument | null>(null);
 const pageError = ref("");
@@ -85,7 +89,16 @@ const scrollOffset = computed(() => (chromeTop.value + chromeHeight.value + 12) 
 let chromeObserver: ResizeObserver | null = null;
 
 const folderId = computed(() => (typeof route.params.folderId === "string" ? route.params.folderId : ""));
-const simplifiedView = computed(() => route.name === "public-simplified" || route.name === "share-simplified");
+const simplifiedView = computed(() => route.name === "share-simplified");
+const shareInfo = computed(() => (route.name === "share-simplified" ? catalog?.share ?? null : null));
+const shareToken = computed(() => (typeof route.params.token === "string" ? route.params.token : ""));
+const shareUntil = computed(() => formatShareDay(shareInfo.value?.expiresOn ?? ""));
+
+async function openExtended(): Promise<void> {
+  const open = hubOpen.value || await canOpenBrandHub();
+  await router.push(open ? "/library" : "/share/" + shareToken.value + "/request");
+}
+
 const libraryHome = computed(() => route.name === "public-library");
 const allAssetsView = computed(() => route.name === "public-assets");
 const sectionId = computed(() => (typeof route.query.section === "string" ? route.query.section : ""));
@@ -1098,6 +1111,19 @@ function scrollToAssets(): void {
   document.getElementById("folder-assets")?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
+function formatShareDay(value: string): string {
+  const [year, month, day] = value.split("-").map(Number);
+  if (!year || !month || !day) {
+    return "";
+  }
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(Date.UTC(year, month - 1, day)));
+}
+
 function emptyMessage(): string {
   if (hasActiveFilters.value) {
     return "No assets match these filters.";
@@ -1169,16 +1195,6 @@ function bindChrome(): void {
     v-else-if="libraryHome"
     class="px-5 py-6 sm:px-8"
   >
-    <router-link
-      class="mb-8 flex items-center justify-between gap-4 rounded-2xl bg-pea px-5 py-4 text-squid"
-      to="/library/simplified"
-    >
-      <span>
-        <span class="block text-lg font-semibold">Simplified</span>
-        <span class="mt-1 block text-sm">The short set of brand assets for everyday use.</span>
-      </span>
-      <span class="shrink-0 text-sm font-bold">Open</span>
-    </router-link>
     <ul class="grid gap-x-6 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
       <li
         v-for="card in covers"
@@ -1240,29 +1256,60 @@ function bindChrome(): void {
     >
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 class="text-3xl font-semibold text-mint">
-            {{ simplifiedView ? "Simplified" : folder ? folder.name : "All assets" }}
-          </h1>
-          <p
-            v-if="simplifiedView"
-            class="mt-2 max-w-2xl text-sm text-zinc-600"
-          >
-            The short set of brand assets chosen for everyday use.
-          </p>
-          <p
-            v-else-if="allAssetsView"
-            class="mt-2 max-w-2xl text-sm text-zinc-600"
-          >
-            Every published asset, in one place, grouped by category.
-          </p>
+          <template v-if="shareInfo">
+            <h1 class="text-3xl font-semibold text-mint">
+              {{ shareInfo.name.trim() || "Simplified" }}
+            </h1>
+            <p class="mt-2 max-w-2xl text-sm text-zinc-600">
+              Simplified Version of the Brand Hub
+            </p>
+            <p
+              v-if="shareUntil"
+              class="mt-1 max-w-2xl text-sm text-zinc-600"
+            >
+              Available until {{ shareUntil }}.
+            </p>
+            <p
+              v-if="hubOpen"
+              class="mt-1 max-w-2xl text-sm text-zinc-600"
+            >
+              You can open the extended version
+              <button
+                class="inline bg-transparent p-0 font-semibold text-mint underline decoration-mint/40 underline-offset-2"
+                type="button"
+                @click="openExtended"
+              >here</button>.
+            </p>
+            <p
+              v-else
+              class="mt-1 max-w-2xl text-sm text-zinc-600"
+            >
+              If you need the extended version, please request access
+              <button
+                class="inline bg-transparent p-0 font-semibold text-mint underline decoration-mint/40 underline-offset-2"
+                type="button"
+                @click="openExtended"
+              >here</button>.
+            </p>
+          </template>
+          <template v-else>
+            <h1 class="text-3xl font-semibold text-mint">
+              {{ simplifiedView ? "Simplified" : folder ? folder.name : "All assets" }}
+            </h1>
+            <p
+              v-if="simplifiedView"
+              class="mt-2 max-w-2xl text-sm text-zinc-600"
+            >
+              The short set of brand assets chosen for everyday use.
+            </p>
+            <p
+              v-else-if="allAssetsView"
+              class="mt-2 max-w-2xl text-sm text-zinc-600"
+            >
+              Every published asset, in one place, grouped by category.
+            </p>
+          </template>
         </div>
-        <router-link
-          v-if="allAssetsView"
-          class="rounded-full bg-pea px-4 py-2 text-sm font-bold tracking-tight text-squid"
-          to="/library/simplified"
-        >
-          Simplified
-        </router-link>
         <button
           v-if="folder"
           class="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium"
@@ -1659,12 +1706,12 @@ function bindChrome(): void {
                       class="h-full w-full"
                       :style="{ backgroundColor: swatch(asset) }"
                     />
-                    <img
+                    <PreviewImage
                       v-else-if="asset.file && isImage(asset.file.contentType, asset.file.originalName)"
                       class="h-full w-full object-contain"
                       :src="inlineFileSrc(assetHref(asset), asset.file)"
                       :alt="assetLabel(asset)"
-                    >
+                    />
                     <span
                       v-else-if="swatchesOf(asset).length"
                       class="flex h-full w-full"

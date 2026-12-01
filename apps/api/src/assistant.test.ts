@@ -78,14 +78,61 @@ test("the assistant answers from published pages and uploaded PDFs", async () =>
     const known = await app.inject({
       method: "POST",
       url: "/api/library/assistant",
+      headers: { cookie: session },
       payload: { message: "What is the hero colour?" },
     });
     assert.equal(known.statusCode, 200);
     assert.match(replyText(known.json()), /Pea/);
 
+    const sources = await app.inject({
+      method: "GET",
+      url: "/api/admin/assistant",
+      headers: { cookie: session },
+    });
+    const logosPage = (sources.json().pages as { categoryId: string; included: boolean }[]).find((page) => page.categoryId === logos.id);
+    assert.equal(logosPage?.included, true);
+    const turnedOff = await app.inject({
+      method: "PATCH",
+      url: "/api/admin/assistant/pages/" + logos.id,
+      headers: { cookie: session },
+      payload: { included: false },
+    });
+    assert.equal(turnedOff.statusCode, 200, turnedOff.body);
+    const parked = await app.inject({
+      method: "GET",
+      url: "/api/admin/assistant",
+      headers: { cookie: session },
+    });
+    const parkedPage = (parked.json().pages as { categoryId: string; included: boolean }[]).find((page) => page.categoryId === logos.id);
+    const parkedChoice = (parked.json().pageChoices as { categoryId: string; state: string }[]).find((choice) => choice.categoryId === logos.id);
+    assert.equal(parkedPage?.included, false);
+    assert.equal(parkedChoice?.state, "available");
+    const silenced = await app.inject({
+      method: "POST",
+      url: "/api/library/assistant",
+      headers: { cookie: session },
+      payload: { message: "What is the hero colour?" },
+    });
+    assert.equal((replyText(silenced.json())).includes("Pea"), false);
+    const turnedOn = await app.inject({
+      method: "PATCH",
+      url: "/api/admin/assistant/pages/" + logos.id,
+      headers: { cookie: session },
+      payload: { included: true },
+    });
+    assert.equal(turnedOn.statusCode, 200, turnedOn.body);
+    const restored = await app.inject({
+      method: "POST",
+      url: "/api/library/assistant",
+      headers: { cookie: session },
+      payload: { message: "What is the hero colour?" },
+    });
+    assert.match(replyText(restored.json()), /Pea/);
+
     const missing = await app.inject({
       method: "POST",
       url: "/api/library/assistant",
+      headers: { cookie: session },
       payload: { message: "quantum submarine schedule" },
     });
     assert.match(missing.json().answer as string, /isn't written/i);
@@ -93,6 +140,7 @@ test("the assistant answers from published pages and uploaded PDFs", async () =>
     const concealed = await app.inject({
       method: "POST",
       url: "/api/library/assistant",
+      headers: { cookie: session },
       payload: { message: "secret lantern code" },
     });
     assert.equal((concealed.json().answer as string).includes("lantern"), false);
@@ -105,6 +153,35 @@ test("the assistant answers from published pages and uploaded PDFs", async () =>
     });
     assert.equal(already.statusCode, 409);
 
+    assert.equal((await app.inject({
+      method: "PATCH",
+      url: "/api/admin/assistant/pages/" + logos.id,
+      headers: { cookie: session },
+      payload: { included: false },
+    })).statusCode, 200);
+    const broughtBack = await app.inject({
+      method: "POST",
+      url: "/api/admin/assistant/pages",
+      headers: { cookie: session },
+      payload: { categoryId: logos.id },
+    });
+    assert.equal(broughtBack.statusCode, 200, broughtBack.body);
+    assert.equal(broughtBack.json().kind, "published");
+    assert.equal(broughtBack.json().included, true);
+    const hearing = await app.inject({
+      method: "POST",
+      url: "/api/library/assistant",
+      headers: { cookie: session },
+      payload: { message: "What is the hero colour?" },
+    });
+    assert.match(replyText(hearing.json()), /Pea/);
+    assert.equal((await app.inject({
+      method: "POST",
+      url: "/api/admin/assistant/pages",
+      headers: { cookie: session },
+      payload: { categoryId: logos.id },
+    })).statusCode, 409);
+
     const extraPage = await app.inject({
       method: "POST",
       url: "/api/admin/assistant/pages",
@@ -112,10 +189,13 @@ test("the assistant answers from published pages and uploaded PDFs", async () =>
       payload: { categoryId: hidden.json().id },
     });
     assert.equal(extraPage.statusCode, 200, extraPage.body);
-    assert.equal(extraPage.json().kind, "page");
+    assert.equal(extraPage.json().kind, "published");
+    assert.equal(extraPage.json().included, true);
+    assert.equal((extraPage.json().sections as { title: string }[]).some((section) => section.title === "Secret"), true);
     const revealed = await app.inject({
       method: "POST",
       url: "/api/library/assistant",
+      headers: { cookie: session },
       payload: { message: "secret lantern code" },
     });
     assert.match(replyText(revealed.json()), /lantern/);
@@ -152,6 +232,7 @@ test("the assistant answers from published pages and uploaded PDFs", async () =>
     const advised = await app.inject({
       method: "POST",
       url: "/api/library/assistant",
+      headers: { cookie: session },
       payload: { message: "Which lockup should I use on Parsnip?" },
     });
     const advice = advised.json() as {
@@ -183,6 +264,7 @@ test("the assistant answers from published pages and uploaded PDFs", async () =>
     const fromPdf = await app.inject({
       method: "POST",
       url: "/api/library/assistant",
+      headers: { cookie: session },
       payload: { message: "sample harbor green" },
     });
     assert.match(replyText(fromPdf.json()), /harbor green/i);
@@ -204,9 +286,84 @@ test("the assistant answers from published pages and uploaded PDFs", async () =>
     const fromNotes = await app.inject({
       method: "POST",
       url: "/api/library/assistant",
+      headers: { cookie: session },
       payload: { message: "cedar note" },
     });
     assert.match(replyText(fromNotes.json()), /mint leads small type/i);
+
+    const shelf = await app.inject({
+      method: "POST",
+      url: "/api/admin/categories",
+      headers: { cookie: session },
+      payload: { name: "Figma shelf", visibility: "visible" },
+    });
+    assert.equal(shelf.statusCode, 200, shelf.body);
+    const linked = await app.inject({
+      method: "POST",
+      url: "/api/admin/assets",
+      headers: { cookie: session },
+      payload: {
+        name: "Figma library",
+        status: "published",
+        categoryId: shelf.json().id,
+        link: "https://www.figma.com/file/brand",
+      },
+    });
+    assert.equal(linked.statusCode, 201, linked.body);
+    const addedLink = await app.inject({
+      method: "POST",
+      url: "/api/admin/assistant/pages",
+      headers: { cookie: session },
+      payload: { categoryId: shelf.json().id },
+    });
+    assert.equal(addedLink.statusCode, 200, addedLink.body);
+    assert.equal(addedLink.json().kind, "published");
+    assert.equal(addedLink.json().included, true);
+    assert.equal((addedLink.json().sections as { title: string }[]).some((section) => section.title === "Figma library"), true);
+    const listed = await app.inject({
+      method: "GET",
+      url: "/api/admin/assistant",
+      headers: { cookie: session },
+    });
+    const listedPage = (listed.json().pages as { categoryId: string; included: boolean; sections: { title: string }[] }[]).find((page) => page.categoryId === shelf.json().id);
+    assert.equal(listedPage?.included, true);
+    assert.equal(listedPage?.sections.some((section) => section.title === "Figma library"), true);
+    assert.equal((listed.json().files as { kind?: string }[]).some((file) => file.kind === "page"), false);
+    const fromLink = await app.inject({
+      method: "POST",
+      url: "/api/library/assistant",
+      headers: { cookie: session },
+      payload: { message: "figma library" },
+    });
+    assert.match(replyText(fromLink.json()), /figma.com\/file\/brand/);
+    assert.equal((await app.inject({
+      method: "PATCH",
+      url: "/api/admin/assistant/pages/" + shelf.json().id,
+      headers: { cookie: session },
+      payload: { included: false },
+    })).statusCode, 200);
+    const silencedLink = await app.inject({
+      method: "POST",
+      url: "/api/library/assistant",
+      headers: { cookie: session },
+      payload: { message: "figma library" },
+    });
+    assert.equal(replyText(silencedLink.json()).includes("figma.com/file/brand"), false);
+
+    const empty = await app.inject({
+      method: "POST",
+      url: "/api/admin/categories",
+      headers: { cookie: session },
+      payload: { name: "Empty shelf", visibility: "hidden" },
+    });
+    assert.equal(empty.statusCode, 200, empty.body);
+    const refused = await app.inject({
+      method: "POST",
+      url: "/api/admin/assistant/pages",
+      headers: { cookie: session },
+      payload: { categoryId: empty.json().id },
+    });
+    assert.equal(refused.statusCode, 400);
 
     const binary = await app.inject({
       method: "POST",
@@ -318,6 +475,7 @@ test("the assistant route asks the model only after the pages miss", async () =>
     const known = await app.inject({
       method: "POST",
       url: "/api/library/assistant",
+      headers: { cookie: session },
       payload: { message: "What is the hero colour?" },
     });
     assert.match(replyText(known.json()), /Pea/);
@@ -326,10 +484,138 @@ test("the assistant route asks the model only after the pages miss", async () =>
     const missing = await app.inject({
       method: "POST",
       url: "/api/library/assistant",
+      headers: { cookie: session },
       payload: { message: "quantum submarine schedule" },
     });
     assert.equal(calls.length, 1);
     assert.match(replyText(missing.json()), /no cubren/i);
+  } finally {
+    await app.close();
+    sqlite.close();
+  }
+});
+
+test("frequent questions are public and the admin report ranks what people ask", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tfhub-assistant-faqs-"));
+  const databasePath = path.join(directory, "hub.sqlite");
+  runMigrations(databasePath, path.resolve(import.meta.dirname, "../../../packages/db/migrations"));
+  const { db, sqlite } = createSqliteDatabase(databasePath);
+  await seedSampleBrand(db);
+  await ensureAdmin(db, {
+    email: "admin@example.com",
+    name: "Admin",
+    passwordHash: await hashPassword("sample-password"),
+  });
+  const app = buildApp({
+    sqlite,
+    db,
+    storage: createFileStorage("local", path.join(directory, "storage")),
+    webOrigin: "http://127.0.0.1:5173",
+    cookieSecure: false,
+  });
+
+  try {
+    const locked = await app.inject({
+      method: "POST",
+      url: "/api/admin/assistant/faqs",
+      payload: { question: "What is the hero colour?" },
+    });
+    assert.equal(locked.statusCode, 401);
+
+    const login = await app.inject({
+      method: "POST",
+      url: "/api/admin/session",
+      payload: { email: "admin@example.com", password: "sample-password" },
+    });
+    const setCookie = login.headers["set-cookie"];
+    const session = ((Array.isArray(setCookie) ? setCookie[0] : setCookie) ?? "").split(";")[0] ?? "";
+
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/admin/assistant/faqs",
+      headers: { cookie: session },
+      payload: { question: "What is the hero colour?" },
+    });
+    assert.equal(created.statusCode, 200, created.body);
+    const faqId = created.json().id as string;
+
+    const duplicate = await app.inject({
+      method: "POST",
+      url: "/api/admin/assistant/faqs",
+      headers: { cookie: session },
+      payload: { question: "what is the hero colour?" },
+    });
+    assert.equal(duplicate.statusCode, 409);
+
+    const listed = await app.inject({ method: "GET", url: "/api/library/assistant/faqs", headers: { cookie: session } });
+    assert.equal(listed.statusCode, 200);
+    assert.equal(listed.json().faqs[0].question, "What is the hero colour?");
+    assert.match(listed.json().greeting as string, /published pages/);
+
+    const lockedGreeting = await app.inject({
+      method: "PUT",
+      url: "/api/admin/assistant/greeting",
+      payload: { greeting: "Hello from the brand." },
+    });
+    assert.equal(lockedGreeting.statusCode, 401);
+    assert.equal((await app.inject({
+      method: "PUT",
+      url: "/api/admin/assistant/greeting",
+      headers: { cookie: session },
+      payload: { greeting: "Hello from the brand." },
+    })).statusCode, 200);
+    const greeted = await app.inject({ method: "GET", url: "/api/library/assistant/faqs", headers: { cookie: session } });
+    assert.equal(greeted.json().greeting, "Hello from the brand.");
+    const formatted = "<p><strong>Hello</strong> from the brand.</p><ul><li>One line</li></ul>";
+    assert.equal((await app.inject({
+      method: "PUT",
+      url: "/api/admin/assistant/greeting",
+      headers: { cookie: session },
+      payload: { greeting: formatted },
+    })).statusCode, 200);
+    const styled = await app.inject({ method: "GET", url: "/api/library/assistant/faqs", headers: { cookie: session } });
+    assert.equal(styled.json().greeting, formatted);
+
+    assert.equal((await app.inject({
+      method: "POST",
+      url: "/api/library/assistant",
+      headers: { cookie: session },
+      payload: { message: "What is the hero colour?", faqId },
+    })).statusCode, 200);
+    assert.equal((await app.inject({
+      method: "POST",
+      url: "/api/library/assistant",
+      headers: { cookie: session },
+      payload: { message: "What's the hero color?" },
+    })).statusCode, 200);
+    assert.equal((await app.inject({
+      method: "POST",
+      url: "/api/library/assistant",
+      headers: { cookie: session },
+      payload: { message: "Where is the logo file?" },
+    })).statusCode, 200);
+
+    const report = await app.inject({
+      method: "GET",
+      url: "/api/admin/assistant",
+      headers: { cookie: session },
+    });
+    assert.equal(report.statusCode, 200);
+    assert.equal(report.headers["cache-control"], "no-store");
+    const questions = report.json().questions as { question: string; count: number; fromList: number; typed: number }[];
+    assert.equal(questions[0]?.question, "What is the hero colour?");
+    assert.equal(questions[0]?.count, 2);
+    assert.equal(questions[0]?.fromList, 1);
+    assert.equal(questions[0]?.typed, 1);
+    assert.equal(questions.some((item) => item.question === "Where is the logo file?" && item.typed === 1), true);
+
+    assert.equal((await app.inject({
+      method: "DELETE",
+      url: "/api/admin/assistant/faqs/" + faqId,
+      headers: { cookie: session },
+    })).statusCode, 204);
+    const after = await app.inject({ method: "GET", url: "/api/library/assistant/faqs", headers: { cookie: session } });
+    assert.deepEqual(after.json().faqs, []);
   } finally {
     await app.close();
     sqlite.close();

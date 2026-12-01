@@ -111,6 +111,21 @@ export const tags = sqliteTable("tags", {
   name: text("name").notNull(),
 });
 
+export const assistantFaqs = sqliteTable("assistant_faqs", {
+  id: text("id").primaryKey(),
+  question: text("question").notNull(),
+  sortOrder: integer("sort_order").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+export const assistantAsks = sqliteTable("assistant_asks", {
+  id: text("id").primaryKey(),
+  question: text("question").notNull(),
+  origin: text("origin").notNull(),
+  faqId: text("faq_id"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+});
+
 export const assistantSources = sqliteTable("assistant_sources", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
@@ -137,4 +152,40 @@ export const assetTags = sqliteTable("asset_tags", {
   tagId: text("tag_id")
     .notNull()
     .references(() => tags.id),
+});
+
+export const simplifiedVersions = sqliteTable("simplified_versions", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  token: text("token").notNull().unique(),
+  expiresOn: text("expires_on").notNull(),
+  assetIds: text("asset_ids").notNull(),
+  recipients: text("recipients").notNull(),
+  createdBy: text("created_by")
+    .notNull()
+    .references(() => users.id),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+export const accessRequests = sqliteTable("access_requests", {
+  id: text("id").primaryKey(),
+  versionId: text("version_id"),
+  versionName: text("version_name").notNull(),
+  expiresOn: text("expires_on").notNull(),
+  name: text("name").notNull(),
+  email: text("email").notNull(),
+  note: text("note").notNull(),
+  status: text("status").notNull(),
+  declineReason: text("decline_reason").notNull().default(""),
+  batchId: text("batch_id").notNull().default(""),
+  submittedBy: text("submitted_by").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+export const accessPasses = sqliteTable("access_passes", {
+  tokenHash: text("token_hash").primaryKey(),
+  requestId: text("request_id").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 });

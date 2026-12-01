@@ -36,6 +36,19 @@ import {
   listGuidelineOutlines,
   listSubBrands,
   listWorkspaceMembers,
+  listSimplifiedVersions,
+  createSimplifiedVersion,
+  updateSimplifiedVersion,
+  deleteSimplifiedVersion,
+  getSimplifiedVersion,
+  purgeExpiredSimplifiedVersions,
+  listAccessRequests,
+  setAccessRequestStatus,
+  isCalendarDay,
+  simplifiedVersionActive,
+  utcDayOffset,
+  type SimplifiedRecipient,
+  type AccessRequest,
   moveCategory,
   renameAsset,
   setAssetFeatured,
@@ -56,6 +69,8 @@ import {
   assetFileCopySchema,
   assetFeaturedSchema,
   assetSimplifiedSchema,
+  simplifiedVersionWriteSchema,
+  accessRequestStatusSchema,
   assetCreatorSchema,
   assetRenameSchema,
   assetWriteSchema,
@@ -92,6 +107,7 @@ import { pagesFromManual } from "../brand-manual/parse-manual.ts";
 import { ManualReadError, readManualLines } from "../brand-manual/read-manual.ts";
 import { PaletteReadError, readPalette } from "../palettes/read-palette.ts";
 import { searchIndex } from "../search-index.ts";
+import type { MailConfig, MailSender } from "../mail.ts";
 import type { FileStorage, StoredObjectInfo } from "../storage/file-storage.ts";
 
 const failedLogins = new Map<string, { count: number; resetAt: number }>();
@@ -116,7 +132,14 @@ function storedLink(value: string | undefined): string | undefined {
 
 export function registerAdminRoutes(
   app: FastifyInstance,
-  options: { db: AppDatabase; cookieSecure: boolean; storage: FileStorage },
+  options: {
+    db: AppDatabase;
+    cookieSecure: boolean;
+    storage: FileStorage;
+    webOrigin: string;
+    mail: MailConfig;
+    sendMail?: MailSender;
+  },
 ): void {
   app.post("/api/admin/session", async (request, reply) => {
     if (tooManyAttempts(request.ip)) {
@@ -474,6 +497,143 @@ export function registerAdminRoutes(
     }
     await writeAppMeta(options.db, simplifiedShareKey, "");
     return shareStatus("");
+  });
+
+  app.get("/api/admin/simplified-versions", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    if (!user) {
+      return;
+    }
+    await purgeExpiredSimplifiedVersions(options.db);
+    const versions = (await listSimplifiedVersions(options.db)).map(presentSimplifiedVersion);
+    versions.sort(compareSimplifiedVersions);
+    const legacy = await readAppMeta(options.db, simplifiedShareKey);
+    return { versions, legacy: legacy ? { token: legacy } : null };
+  });
+
+  app.post("/api/admin/simplified-versions", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    const brand = user ? await getSampleBrand(options.db) : null;
+    if (!user || !brand) {
+      return;
+    }
+    const body = simplifiedVersionWriteSchema.safeParse(request.body);
+    if (!body.success) {
+      return reply.code(400).send({ message: "Check the date and the people on this link." });
+    }
+    const expiresOn = body.data.expiresOn ?? "";
+    if (!isCalendarDay(expiresOn) || expiresOn < utcDayOffset(-1)) {
+      return reply.code(400).send({ message: "Choose a day this link should work through." });
+    }
+    const recipients = await normalizeRecipients(options.db, body.data.recipients ?? []);
+    if (typeof recipients === "string") {
+      return reply.code(400).send({ message: recipients });
+    }
+    const fromScratch = body.data.assetIds !== undefined;
+    const assetIds = fromScratch
+      ? await keepShareableAssetIds(options.db, brand.id, body.data.assetIds ?? [])
+      : await currentSimplifiedAssetIds(options.db, brand.id);
+    if (!fromScratch && assetIds.length === 0) {
+      return reply.code(400).send({ message: "Tick at least one asset before sharing this simplified version." });
+    }
+    const existing = await listSimplifiedVersions(options.db);
+    const created = await createSimplifiedVersion(options.db, {
+      name: body.data.name?.trim() || defaultVersionName(expiresOn, existing.map((version) => version.name)),
+      token: randomUUID(),
+      expiresOn,
+      assetIds,
+      recipients,
+      createdBy: user.id,
+    });
+    reply.code(201);
+    return presentSimplifiedVersion(created);
+  });
+
+  app.patch("/api/admin/simplified-versions/:id", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    const brand = user ? await getSampleBrand(options.db) : null;
+    if (!user || !brand) {
+      return;
+    }
+    const body = simplifiedVersionWriteSchema.safeParse(request.body);
+    if (!body.success) {
+      return reply.code(400).send({ message: "Check the date and the people on this link." });
+    }
+    const id = (request.params as { id: string }).id;
+    const current = await getSimplifiedVersion(options.db, id);
+    if (!current) {
+      return reply.code(404).send({ message: "This simplified link was not found." });
+    }
+    if (body.data.expiresOn !== undefined && !isCalendarDay(body.data.expiresOn)) {
+      return reply.code(400).send({ message: "Choose a day this link should work through." });
+    }
+    let recipients: SimplifiedRecipient[] | undefined;
+    if (body.data.recipients) {
+      const normalized = await normalizeRecipients(options.db, body.data.recipients);
+      if (typeof normalized === "string") {
+        return reply.code(400).send({ message: normalized });
+      }
+      recipients = normalized;
+    }
+    const assetIds = body.data.assetIds !== undefined
+      ? await keepShareableAssetIds(options.db, brand.id, body.data.assetIds)
+      : undefined;
+    const saved = await updateSimplifiedVersion(options.db, id, {
+      name: body.data.name?.trim(),
+      expiresOn: body.data.expiresOn,
+      recipients,
+      assetIds,
+    });
+    if (!saved) {
+      return reply.code(404).send({ message: "This simplified link was not found." });
+    }
+    return presentSimplifiedVersion(saved);
+  });
+
+  app.get("/api/admin/access-requests", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    if (!user) {
+      return;
+    }
+    await purgeExpiredSimplifiedVersions(options.db);
+    const requests = (await listAccessRequests(options.db)).map(presentAccessRequest);
+    const pending = new Set(
+      requests.filter((item) => item.status === "pending").map((item) => item.batchId || item.id),
+    ).size;
+    return { requests, pending };
+  });
+
+  app.patch("/api/admin/access-requests/:id", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    if (!user) {
+      return;
+    }
+    const body = accessRequestStatusSchema.safeParse(request.body);
+    if (!body.success) {
+      return reply.code(400).send({ message: "Choose whether to approve or decline this request." });
+    }
+    const saved = await setAccessRequestStatus(
+      options.db,
+      (request.params as { id: string }).id,
+      body.data.status,
+      body.data.reason ?? "",
+    );
+    if (!saved) {
+      return reply.code(404).send({ message: "This access request was not found." });
+    }
+    return presentAccessRequest(saved);
+  });
+
+  app.delete("/api/admin/simplified-versions/:id", async (request, reply) => {
+    const user = await requireUser(request, reply, options);
+    if (!user) {
+      return;
+    }
+    const removed = await deleteSimplifiedVersion(options.db, (request.params as { id: string }).id);
+    if (!removed) {
+      return reply.code(404).send({ message: "This simplified link was not found." });
+    }
+    return reply.code(204).send();
   });
 
   app.get("/api/admin/assets/:id", async (request, reply) => {
@@ -1666,6 +1826,135 @@ function safeFileName(filename: string): string {
 }
 
 const simplifiedShareKey = "simplified_share_token";
+const recipientEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function presentAccessRequest(request: AccessRequest) {
+  return {
+    id: request.id,
+    versionId: request.versionId,
+    versionName: request.versionName,
+    expiresOn: request.expiresOn,
+    name: request.name,
+    email: request.email,
+    note: request.note,
+    status: request.status,
+    declineReason: request.declineReason,
+    batchId: request.batchId,
+    submittedBy: request.submittedBy,
+    createdAt: request.createdAt.toISOString(),
+    updatedAt: request.updatedAt.toISOString(),
+  };
+}
+
+function presentSimplifiedVersion(version: {
+  id: string;
+  name: string;
+  token: string;
+  expiresOn: string;
+  assetIds: string[];
+  recipients: SimplifiedRecipient[];
+  createdAt: Date;
+  updatedAt: Date;
+}) {
+  return {
+    id: version.id,
+    name: version.name,
+    token: version.token,
+    expiresOn: version.expiresOn,
+    assetIds: version.assetIds,
+    recipients: version.recipients,
+    createdAt: version.createdAt.toISOString(),
+    updatedAt: version.updatedAt.toISOString(),
+    active: simplifiedVersionActive(version.expiresOn),
+  };
+}
+
+function compareSimplifiedVersions(
+  left: { active: boolean; expiresOn: string; createdAt: string },
+  right: { active: boolean; expiresOn: string; createdAt: string },
+): number {
+  if (left.active !== right.active) {
+    return left.active ? -1 : 1;
+  }
+  if (left.active) {
+    return left.expiresOn.localeCompare(right.expiresOn) || right.createdAt.localeCompare(left.createdAt);
+  }
+  return right.expiresOn.localeCompare(left.expiresOn);
+}
+
+function englishDay(value: string): string {
+  const [year, month, day] = value.split("-").map(Number);
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(Date.UTC(year ?? 1970, (month ?? 1) - 1, day ?? 1)));
+}
+
+function defaultVersionName(expiresOn: string, names: string[]): string {
+  const base = "Simplified · " + englishDay(expiresOn);
+  if (!names.includes(base)) {
+    return base;
+  }
+  let count = 2;
+  while (names.includes(base + " (" + count + ")")) {
+    count += 1;
+  }
+  return base + " (" + count + ")";
+}
+
+async function currentSimplifiedAssetIds(db: AppDatabase, brandId: string): Promise<string[]> {
+  const listed = await listAssets(db, brandId);
+  return listed
+    .filter((asset) => asset.includeInSimplified && asset.status !== "archived" && !asset.tags.includes("download"))
+    .map((asset) => asset.id);
+}
+
+async function keepShareableAssetIds(db: AppDatabase, brandId: string, ids: string[]): Promise<string[]> {
+  const listed = await listAssets(db, brandId);
+  const allowed = new Set(
+    listed.filter((asset) => asset.status !== "archived" && !asset.tags.includes("download")).map((asset) => asset.id),
+  );
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  for (const id of ids) {
+    if (allowed.has(id) && !seen.has(id)) {
+      seen.add(id);
+      kept.push(id);
+    }
+  }
+  return kept;
+}
+
+async function normalizeRecipients(
+  db: AppDatabase,
+  input: { userId?: string | null; email?: string; name?: string }[],
+): Promise<SimplifiedRecipient[] | string> {
+  const members = await listWorkspaceMembers(db);
+  const byId = new Map(members.map((member) => [member.id, member]));
+  const byEmail = new Map(members.map((member) => [member.email.toLowerCase(), member]));
+  const seen = new Set<string>();
+  const recipients: SimplifiedRecipient[] = [];
+  for (const item of input) {
+    const typed = item.email?.trim().toLowerCase() ?? "";
+    const member = (item.userId ? byId.get(item.userId) : undefined) ?? (typed ? byEmail.get(typed) : undefined);
+    const email = member?.email ?? typed;
+    if (!recipientEmail.test(email)) {
+      return "Enter a valid email.";
+    }
+    if (seen.has(email)) {
+      continue;
+    }
+    seen.add(email);
+    recipients.push({
+      userId: member?.id ?? null,
+      email,
+      name: member?.name || item.name?.trim() || email,
+    });
+  }
+  return recipients;
+}
 
 function shareStatus(token: string | null): { published: boolean; token: string } {
   return { published: Boolean(token), token: token ?? "" };

@@ -25,6 +25,11 @@ export type AppConfig = {
   assistantApiKey: string;
   assistantBaseUrl: string;
   assistantModel: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpUser: string;
+  smtpPassword: string;
+  mailFrom: string;
 };
 
 function assertOutsidePublicWeb(repoRoot: string, targetPath: string, label: string): void {
@@ -33,6 +38,15 @@ function assertOutsidePublicWeb(repoRoot: string, targetPath: string, label: str
   if (resolved === publicWeb || resolved.startsWith(publicWeb + path.sep)) {
     throw new Error(label + " must stay outside apps/web/public");
   }
+}
+
+function readSmtpPort(env: NodeJS.ProcessEnv): number {
+  const raw = env.SMTP_PORT?.trim() || "587";
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("SMTP_PORT must be a whole number from 1 to 65535.");
+  }
+  return port;
 }
 
 function readPort(env: NodeJS.ProcessEnv): number {
@@ -94,6 +108,11 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     assistantApiKey: env.ASSISTANT_API_KEY?.trim() ?? "",
     assistantBaseUrl: env.ASSISTANT_BASE_URL?.trim() || "https://api.openai.com/v1",
     assistantModel: env.ASSISTANT_MODEL?.trim() || "gpt-4o-mini",
+    smtpHost: env.SMTP_HOST?.trim() ?? "",
+    smtpPort: readSmtpPort(env),
+    smtpUser: env.SMTP_USER?.trim() ?? "",
+    smtpPassword: env.SMTP_PASSWORD ?? "",
+    mailFrom: env.MAIL_FROM?.trim() ?? "",
   };
 }
 

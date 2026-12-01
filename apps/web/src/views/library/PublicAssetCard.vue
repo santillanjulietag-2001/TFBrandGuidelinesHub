@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AssetDate from "../../components/AssetDate.vue";
+import PreviewImage from "../../components/PreviewImage.vue";
 import FileKindMark from "../../components/FileKindMark.vue";
 import { inlineFileSrc, isPreviewImage } from "../../file-url";
 import { packedFiles, packedLinks } from "../../pack";
@@ -83,12 +84,12 @@ function swatchHex(asset: PublicAsset): string {
           class="block h-full w-full"
           :style="{ backgroundColor: swatchHex(props.asset) }"
         />
-        <img
+        <PreviewImage
           v-else-if="props.asset.file && imageType(props.asset.file.contentType, props.asset.file.originalName)"
           class="h-full w-full object-cover"
           :src="inlineFileSrc('/api/library/assets/' + props.asset.id + '/file', props.asset.file)"
           :alt="props.asset.name"
-        >
+        />
         <span
           v-else-if="props.swatches?.length"
           class="flex h-full w-full"
