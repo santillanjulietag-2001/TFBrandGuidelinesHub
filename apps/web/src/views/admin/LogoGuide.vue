@@ -1,28 +1,33 @@
 <script setup lang="ts">
 import { BRAND_GUIDELINE_PAGES, embedCode, filesForBlock, imagesForBlock, layoutBlocks, normalizeAssetLink, releaseSection, reorderWithinLevel, sectionArrangementKey, sectionParentId, sectionRows, sectionsInArrangement, type GuidelineBlock, type PictureDisplaySize } from "@tfhub/shared";
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from "vue";
 import { useRoute } from "vue-router";
 import { api, uploadFile } from "../../api";
+import { noteCountMark, sumNoteCounts, type NoteCount } from "../../collaboration";
 import AssetDate from "../../components/AssetDate.vue";
+import FileNoteStatus from "../../components/FileNoteStatus.vue";
 import ColorCombinationCard from "../../components/ColorCombinationCard.vue";
 import FileGroupTabs from "../../components/FileGroupTabs.vue";
 import FileKindMark from "../../components/FileKindMark.vue";
 import ImageLightbox from "../../components/ImageLightbox.vue";
+import PageNotes from "../../components/PageNotes.vue";
 import PictureTile from "../../components/PictureTile.vue";
 import PdfPreview from "../../components/PdfPreview.vue";
 import RichText from "../../components/RichText.vue";
 import RichTextEditor from "../../components/RichTextEditor.vue";
 import SwatchStrip from "../../components/SwatchStrip.vue";
+import { blockColumnClass } from "../../block-columns";
 import { beginDownload, fileExtension, isPdfFile, openDownload, type DownloadFile } from "../../download";
 import { archivePath, downloadExtensionLabel, packedFilePath, packedFiles, zipFileName, type PackedFile } from "../../pack";
 import { ensureTypeTab, filesForTab, MAX_FILE_TABS, noteForTabName, retargetTabNote, shareTabNotes, TAB_NOTE_MAX, tabsForFiles, writeTabNote } from "../../file-groups";
-import { inlineFileSrc, isPreviewImage } from "../../file-url";
+import { inlineFileSrc, isPreviewImage, isPreviewVideo } from "../../file-url";
 import { canAddSectionImage, copiedPictureDisplaySize, copiedPictureFile, onCopiedPicture, picturePasteFile, storeCopiedPicture } from "../../picture-clipboard";
 import { pictureDropSlot, placePicture } from "../../picture-order";
 import { pictureDisplaySize, pictureDisplaySizes, pictureSizeLabel, pictureSizeNote } from "../../picture-size";
 import { duplicateSectionContent, renameSectionTitle } from "../../section-copy";
 import { canPickLibraryAsset, libraryPickHaystack } from "../../library-pick";
 import { omitRichBlocks } from "../../rich-text";
+import { type WorkspaceMember } from "../../members";
 import { useCategoriesStore } from "../../stores/categories";
 
 type PageImage = { id: string; storageKey: string; originalName: string; contentType: string; blockId?: string; displaySize?: PictureDisplaySize };
@@ -104,6 +109,65 @@ const renaming = ref(false);
 const nameDraft = ref("");
 let savingName = false;
 const draft = ref<PageDocument>(blankPage());
+const notesOpen = ref(false);
+const notesFocusId = ref("");
+const assetNoteCounts = inject<Ref<Record<string, NoteCount>>>("assetNoteCounts", ref({}));
+const placeNoteCounts = inject<Ref<Record<string, NoteCount>>>("placeNoteCounts", ref({}));
+const members = inject<Ref<WorkspaceMember[]>>("workspaceMembers", ref([]));
+const noteCountsReady = inject<Ref<boolean>>("noteCountsReady", ref(false));
+
+function collectedNoteCount(section: PageSection): NoteCount {
+  const seen = new Set<string>();
+  const parts: (NoteCount | undefined)[] = [placeNoteCounts.value[section.id]];
+  for (const file of section.files) {
+    if (!file.assetId || seen.has(file.assetId)) {
+      continue;
+    }
+    seen.add(file.assetId);
+    parts.push(assetNoteCounts.value[file.assetId]);
+  }
+  return sumNoteCounts(parts);
+}
+
+function sectionNoteMark(section: PageSection): { label: string; task: boolean } | null {
+  return noteCountMark(collectedNoteCount(section));
+}
+
+const pageNoteMark = computed(() => {
+  const seen = new Set<string>();
+  const parts: (NoteCount | undefined)[] = [placeNoteCounts.value[props.folderId]];
+  for (const section of draft.value.sections) {
+    parts.push(placeNoteCounts.value[section.id]);
+    for (const file of section.files) {
+      if (!file.assetId || seen.has(file.assetId)) {
+        continue;
+      }
+      seen.add(file.assetId);
+      parts.push(assetNoteCounts.value[file.assetId]);
+    }
+  }
+  return noteCountMark(sumNoteCounts(parts));
+});
+
+const noteSections = computed(() => draft.value.sections.map((section) => ({
+  id: section.id,
+  title: section.title,
+  parentId: section.parentId,
+  assetIds: [...new Set(section.files.flatMap((file) => (file.assetId ? [file.assetId] : [])))],
+  noteLabel: sectionNoteMark(section)?.label ?? "",
+})));
+
+function openNotes(sectionId = ""): void {
+  notesFocusId.value = sectionId;
+  notesOpen.value = true;
+}
+
+function closeNotes(): void {
+  notesOpen.value = false;
+  notesFocusId.value = "";
+}
+const noteSectionId = computed(() => (typeof route.query.section === "string" ? route.query.section : ""));
+const noteHighlightId = computed(() => (typeof route.query.note === "string" ? route.query.note : ""));
 const saved = ref<PageDocument | null>(null);
 const storedArrangement = ref("");
 let pageEpoch = 0;
@@ -170,7 +234,8 @@ const coverError = ref("");
 const coverBusy = ref(false);
 const coverVersion = ref(0);
 const coverInput = ref<HTMLInputElement | null>(null);
-const PICTURE_TYPES = new Set(["image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp"]);
+const PICTURE_TYPES = new Set(["image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "video/mp4", "video/quicktime", "video/mov", "video/x-quicktime"]);
+const PICTURE_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/quicktime,.mp4,.mov";
 
 watch(previewing, (value) => {
   emit("preview", value);
@@ -481,6 +546,18 @@ const arrangedSections = computed(() => sectionRows(draft.value.sections).map((r
 function isSubtitle(item: PageSection): boolean {
   return sectionParentId(draft.value.sections, item.id) !== "";
 }
+
+watch(noteHighlightId, (note) => {
+  if (note && !previewing.value) {
+    notesOpen.value = true;
+  }
+}, { immediate: true });
+
+watch(previewing, (value) => {
+  if (value) {
+    notesOpen.value = false;
+  }
+});
 
 watch(pageSections, (sections) => {
   emit("pageSections", sections);
@@ -1292,6 +1369,28 @@ function removeBlock(item: PageSection, blockId: string): void {
   }
 }
 
+const columnChoices = [
+  { columns: 1 as const, label: "Full", title: "Full width" },
+  { columns: 2 as const, label: "1/2", title: "Half width. A neighbouring half sits beside it." },
+  { columns: 3 as const, label: "1/3", title: "One third. Neighbouring thirds sit beside it." },
+];
+
+function canChooseColumns(block: PageBlock): boolean {
+  return block.type === "text" || block.type === "pictures" || block.type === "assets";
+}
+
+function chosenColumns(block: PageBlock): 1 | 2 | 3 {
+  return block.columns === 2 || block.columns === 3 ? block.columns : 1;
+}
+
+function setBlockColumns(block: PageBlock, columns: 1 | 2 | 3): void {
+  if (columns === 1) {
+    delete block.columns;
+    return;
+  }
+  block.columns = columns;
+}
+
 function blockLabel(type: PageBlock["type"]): string {
   if (type === "title") {
     return "Title";
@@ -1326,21 +1425,35 @@ function placeBlockGap(sectionId: string, event: DragEvent): void {
     return;
   }
   const dragId = draggedBlock.value?.blockId ?? "";
-  const rows = [...article.querySelectorAll<HTMLElement>("[data-block-id]")];
+  const rows = [...article.querySelectorAll<HTMLElement>("[data-block-id]")].filter((row) => {
+    const id = row.dataset.blockId ?? "";
+    return id !== "" && id !== dragId;
+  });
+  const articleBounds = article.getBoundingClientRect();
+  const hit = rows.find((row) => {
+    const bounds = row.getBoundingClientRect();
+    return event.clientX >= bounds.left && event.clientX <= bounds.right
+      && event.clientY >= bounds.top && event.clientY <= bounds.bottom;
+  });
+  if (hit) {
+    const bounds = hit.getBoundingClientRect();
+    const narrow = bounds.width < articleBounds.width * 0.75;
+    const before = narrow
+      ? event.clientX < bounds.left + bounds.width / 2
+      : event.clientY < bounds.top + bounds.height / 2;
+    rememberBlockDrop({ sectionId, blockId: hit.dataset.blockId ?? "", position: before ? "before" : "after" });
+    return;
+  }
   let blockId = "";
   let position: "before" | "after" = "before";
   for (const row of rows) {
-    const id = row.dataset.blockId ?? "";
-    if (!id || id === dragId) {
-      continue;
-    }
     const bounds = row.getBoundingClientRect();
     if (event.clientY < bounds.top + bounds.height / 2) {
-      blockId = id;
+      blockId = row.dataset.blockId ?? "";
       position = "before";
       break;
     }
-    blockId = id;
+    blockId = row.dataset.blockId ?? "";
     position = "after";
   }
   rememberBlockDrop(blockId ? { sectionId, blockId, position } : null);
@@ -2031,20 +2144,56 @@ async function commitFileRename(file: PageFile): Promise<void> {
 }
 
 function isPictureFile(file: File): boolean {
-  if (PICTURE_TYPES.has(file.type)) {
+  const type = file.type.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (PICTURE_TYPES.has(type)) {
     return true;
   }
-  return !file.type && /\.(png|jpe?g|gif|webp)$/i.test(file.name);
+  return (!type || type === "application/octet-stream" || type === "binary/octet-stream") && /\.(png|jpe?g|gif|webp|mp4|mov)$/i.test(file.name.trim());
+}
+
+function pictureFileType(file: File): string {
+  const type = file.type.split(";")[0]?.trim().toLowerCase() ?? "";
+  const normalized = type === "image/jpg" ? "image/jpeg" : type === "video/mov" || type === "video/x-quicktime" ? "video/quicktime" : type;
+  if (PICTURE_TYPES.has(normalized) || normalized === "image/jpeg" || normalized === "video/quicktime") {
+    return normalized;
+  }
+  const name = file.name.trim().toLowerCase();
+  if (name.endsWith(".mp4")) {
+    return "video/mp4";
+  }
+  if (name.endsWith(".mov")) {
+    return "video/quicktime";
+  }
+  if (name.endsWith(".jpg") || name.endsWith(".jpeg")) {
+    return "image/jpeg";
+  }
+  if (name.endsWith(".gif")) {
+    return "image/gif";
+  }
+  if (name.endsWith(".webp")) {
+    return "image/webp";
+  }
+  return "image/png";
 }
 
 function namedPicture(file: File): File {
-  const type = file.type === "image/jpg" ? "image/jpeg" : file.type;
-  const extension = type === "image/jpeg" ? "jpg" : type === "image/gif" ? "gif" : type === "image/webp" ? "webp" : "png";
-  const name = file.name.trim() || "Pasted image." + extension;
+  const type = pictureFileType(file);
+  const fallback = type === "video/mp4"
+    ? "Pasted video.mp4"
+    : type === "video/quicktime"
+      ? "Pasted video.mov"
+      : type === "image/jpeg"
+        ? "Pasted image.jpg"
+        : type === "image/gif"
+          ? "Pasted image.gif"
+          : type === "image/webp"
+            ? "Pasted image.webp"
+            : "Pasted image.png";
+  const name = file.name.trim() || fallback;
   if (name === file.name && type === file.type) {
     return file;
   }
-  return new File([file], name, { type: type || "image/png" });
+  return new File([file], name, { type });
 }
 
 function isOsFileDrag(event: DragEvent): boolean {
@@ -2065,8 +2214,11 @@ function blockFrameClass(section: PageSection, block: PageBlock): string {
     return "border-zinc-200 shadow-[inset_0_0_0_2px_#00665A]";
   }
   const hint = blockDrop.value;
+  const partial = block.columns === 2 || block.columns === 3;
   const frame = hint && hint.sectionId === section.id && hint.blockId === block.id
-    ? "border-zinc-200 " + (hint.position === "before" ? "shadow-[inset_0_3px_0_0_#00665A]" : "shadow-[inset_0_-3px_0_0_#00665A]")
+    ? "border-zinc-200 " + (hint.position === "before"
+      ? (partial ? "shadow-[inset_3px_0_0_0_#00665A]" : "shadow-[inset_0_3px_0_0_#00665A]")
+      : (partial ? "shadow-[inset_-3px_0_0_0_#00665A]" : "shadow-[inset_0_-3px_0_0_#00665A]"))
     : "border-zinc-200";
   return block.type === "pictures" || block.type === "assets"
     ? frame + " focus-visible:ring-2 focus-visible:ring-zinc-400"
@@ -2347,7 +2499,7 @@ function onWindowPaste(event: ClipboardEvent): void {
 async function addPictureFiles(item: PageSection, files: File[], blockId = "", displaySize?: PictureDisplaySize): Promise<void> {
   const pictures = files.filter(isPictureFile).map(namedPicture);
   if (!pictures.length) {
-    error.value = files.length ? "Choose a PNG, JPG, GIF, or WEBP image." : "";
+    error.value = files.length ? "Choose a PNG, JPG, GIF, WEBP, MP4, or MOV file." : "";
     return;
   }
   if (pictureBusyId.value) {
@@ -3644,7 +3796,7 @@ const coverSwatches = computed(() => {
   const group = library.value.find((asset) => asset.id === folderCategory.value?.coverAssetId);
   return group ? paletteSwatches(group) : [];
 });
-const pageCoverChoices = computed(() => draft.value.sections.flatMap((section) => section.images));
+const pageCoverChoices = computed(() => draft.value.sections.flatMap((section) => section.images).filter((image) => !isPreviewVideo(image.contentType, image.originalName)));
 const paletteCoverChoices = computed(() => library.value.filter((asset) => (
   asset.categoryId === props.folderId && asset.palette?.role === "group"
 )));
@@ -3802,6 +3954,10 @@ function isLogo(contentType: string, name = ""): boolean {
   return isPreviewImage(contentType, name);
 }
 
+function isMotion(contentType: string, name = ""): boolean {
+  return isPreviewVideo(contentType, name);
+}
+
 function extension(name: string): string {
   const raw = name.split(".").pop()?.toUpperCase() ?? "FILE";
   return raw === "JPEG" ? "JPG" : raw.slice(0, 8);
@@ -3856,6 +4012,14 @@ function formatSize(bytes: number): string {
         </button>
       </h2>
       <div class="flex gap-2">
+        <button
+          v-if="!previewing"
+          class="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium"
+          type="button"
+          @click="openNotes()"
+        >
+          {{ pageNoteMark ? "Tasks & Comments · " + pageNoteMark.label : "Tasks & Comments" }}
+        </button>
         <button
           class="rounded-lg border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-700 disabled:opacity-50"
           type="button"
@@ -4142,6 +4306,7 @@ function formatSize(bytes: number): string {
         class="scroll-mt-56 bg-white shadow-sm"
         :class="isSubtitle(item) ? 'ml-8 rounded-xl border border-pea/50 p-4 sm:p-5' : 'rounded-2xl border border-zinc-200 p-5 sm:p-6'"
       >
+        <div class="grid grid-cols-1 items-start gap-x-4 md:grid-cols-6">
         <template
           v-for="block in item.blocks"
           :key="block.id"
@@ -4149,18 +4314,20 @@ function formatSize(bytes: number): string {
           <h4
             v-if="block.type === 'title' && shownTitle(item, block)"
             class="border-l-4 border-pea pl-3 font-semibold first:mt-0"
-            :class="isSubtitle(item) ? 'mt-6 text-base' : 'mt-8 text-xl'"
+            :class="[isSubtitle(item) ? 'mt-6 text-base' : 'mt-8 text-xl', blockColumnClass(block)]"
           >
             {{ shownTitle(item, block) }}
           </h4>
           <RichText
             v-else-if="block.type === 'text' && visibleText(item, block.body)"
             class="mt-3 max-w-3xl leading-7 text-zinc-700"
+            :class="blockColumnClass(block)"
             :text="visibleText(item, block.body)"
           />
           <div
             v-else-if="block.type === 'assets' && blockFiles(item, block.id).length"
             class="mt-3"
+            :class="blockColumnClass(block)"
           >
           <FileGroupTabs
             :groups="viewTabs(item)"
@@ -4196,8 +4363,17 @@ function formatSize(bytes: number): string {
               >
                 <template v-if="!soloHex(file)">
                   <SwatchStrip
-                    v-if="fileSwatches(file).length && !isLogo(liveContentType(file), shownFile(file).originalName)"
+                    v-if="fileSwatches(file).length && !isLogo(liveContentType(file), shownFile(file).originalName) && !isMotion(liveContentType(file), shownFile(file).originalName)"
                     :colors="fileSwatches(file)"
+                  />
+                  <video
+                    v-else-if="isMotion(liveContentType(file), shownFile(file).originalName)"
+                    class="pointer-events-none max-h-32 max-w-full object-contain"
+                    :src="previewUrl(file)"
+                    muted
+                    playsinline
+                    preload="metadata"
+                    tabindex="-1"
                   />
                   <img
                     v-else-if="isLogo(liveContentType(file), shownFile(file).originalName)"
@@ -4341,6 +4517,7 @@ function formatSize(bytes: number): string {
           <div
             v-if="blockPictures(item, block.id).length"
             class="mt-4 flex flex-wrap items-start gap-3"
+            :class="blockColumnClass(block)"
           >
             <PictureTile
               v-for="(image, index) in blockPictures(item, block.id)"
@@ -4348,6 +4525,7 @@ function formatSize(bytes: number): string {
               :src="imageUrl(image.id)"
               :alt="image.originalName"
               :size="image.displaySize"
+              :content-type="image.contentType"
               @open="openPictures(blockPictures(item, block.id), index)"
             />
           </div>
@@ -4356,6 +4534,7 @@ function formatSize(bytes: number): string {
           <div
             v-if="item.combinations.length"
             class="mt-4 grid gap-3 sm:grid-cols-2"
+            :class="blockColumnClass(block)"
           >
             <ColorCombinationCard
               v-for="combo in item.combinations"
@@ -4368,11 +4547,13 @@ function formatSize(bytes: number): string {
           <p
             v-else
             class="mt-3 text-sm text-zinc-500"
+            :class="blockColumnClass(block)"
           >
             No combinations yet.
           </p>
         </template>
         </template>
+        </div>
       </article>
     </div>
 
@@ -4530,8 +4711,16 @@ function formatSize(bytes: number): string {
               {{ isSubtitle(item) ? "Subtitle" : "Subcategory" }}
             </p>
             <p class="mt-1 text-sm text-zinc-500">
-              {{ isSubtitle(item) ? "This name sits inside the subcategory above." : "Drag this handle to reorder the subcategory. Drag a block handle to reorder its contents. Drag an asset to place it anywhere in the subcategory." }}
+              {{ isSubtitle(item) ? "This name sits inside the subcategory above." : "Drag this handle to reorder the subcategory. Drag a block handle to reorder its contents. Use Columns on a description, pictures, or assets block to place it beside another block." }}
             </p>
+            <button
+              v-if="sectionNoteMark(item)"
+              class="mt-2 text-xs font-semibold text-squid underline-offset-2 hover:underline"
+              type="button"
+              @click="openNotes(item.id)"
+            >
+              {{ sectionNoteMark(item)?.label }}
+            </button>
           </div>
           <button
             v-if="!isSubtitle(item)"
@@ -4586,13 +4775,14 @@ function formatSize(bytes: number): string {
             </svg>
           </button>
         </div>
+        <div class="grid grid-cols-1 items-start gap-x-4 md:grid-cols-6">
         <template
           v-for="block in item.blocks"
           :key="block.id"
         >
           <div
             class="mt-4 rounded-xl border p-3 outline-none"
-            :class="blockFrameClass(item, block)"
+            :class="[blockFrameClass(item, block), blockColumnClass(block)]"
             :tabindex="block.type === 'pictures' || block.type === 'assets' ? 0 : undefined"
             :data-block-id="block.id"
             :data-picture-paste="block.type === 'pictures' ? item.id : undefined"
@@ -4637,9 +4827,33 @@ function formatSize(bytes: number): string {
               >
                 Add tab
               </button>
+              <div
+                v-if="canChooseColumns(block) || (block.type === 'assets' && blockFiles(item, block.id).length > 0) || canRemoveBlock(item, block)"
+                class="ml-auto flex items-center gap-1"
+              >
+              <div
+                v-if="canChooseColumns(block)"
+                class="mr-1 flex items-center rounded-lg border border-zinc-200 p-0.5"
+                role="group"
+                aria-label="Columns"
+              >
+                <span class="px-1.5 text-xs font-medium text-zinc-400">Columns</span>
+                <button
+                  v-for="choice in columnChoices"
+                  :key="choice.columns"
+                  class="rounded-md px-2 py-1 text-xs font-medium"
+                  :class="chosenColumns(block) === choice.columns ? 'bg-pea font-semibold text-squid' : 'text-zinc-600 hover:bg-zinc-100'"
+                  type="button"
+                  :title="choice.title"
+                  :aria-pressed="chosenColumns(block) === choice.columns"
+                  @click="setBlockColumns(block, choice.columns)"
+                >
+                  {{ choice.label }}
+                </button>
+              </div>
               <button
                 v-if="block.type === 'assets' && blockFiles(item, block.id).length > 0"
-                class="ml-auto rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                class="rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
                 type="button"
                 @click="removeAllDownloads(item, block.id)"
               >
@@ -4647,7 +4861,7 @@ function formatSize(bytes: number): string {
               </button>
               <button
                 v-if="canRemoveBlock(item, block)"
-                class="ml-auto grid h-7 w-7 place-items-center rounded-md text-red-700 hover:bg-red-50"
+                class="grid h-7 w-7 place-items-center rounded-md text-red-700 hover:bg-red-50"
                 type="button"
                 aria-label="Remove"
                 title="Remove"
@@ -4664,6 +4878,7 @@ function formatSize(bytes: number): string {
                   />
                 </svg>
               </button>
+              </div>
             </div>
             <label
               v-if="block.type === 'title'"
@@ -4922,8 +5137,17 @@ function formatSize(bytes: number): string {
               </button>
               <div class="group relative flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-zinc-100">
                 <SwatchStrip
-                  v-if="fileSwatches(file).length && !isLogo(liveContentType(file), shownFile(file).originalName)"
+                  v-if="fileSwatches(file).length && !isLogo(liveContentType(file), shownFile(file).originalName) && !isMotion(liveContentType(file), shownFile(file).originalName)"
                   :colors="fileSwatches(file)"
+                />
+                <video
+                  v-else-if="isMotion(liveContentType(file), shownFile(file).originalName)"
+                  class="pointer-events-none max-h-20 max-w-full object-contain"
+                  :src="previewUrl(file)"
+                  muted
+                  playsinline
+                  preload="metadata"
+                  tabindex="-1"
                 />
                 <img
                   v-else-if="isLogo(liveContentType(file), shownFile(file).originalName)"
@@ -4982,6 +5206,12 @@ function formatSize(bytes: number): string {
                   <span v-if="file.assetId">· Already in the library</span>
                 </p>
                 <AssetDate :value="assetFor(file)?.createdAt" />
+                <FileNoteStatus
+                  :asset-id="file.assetId"
+                  :counts="assetNoteCounts"
+                  :members="members"
+                  :ready="noteCountsReady"
+                />
                 <div
                   v-if="folderKind === 'color'"
                   class="mt-3 space-y-2"
@@ -5145,7 +5375,18 @@ function formatSize(bytes: number): string {
               @dragend="endImageDrag"
             >
               <div class="relative">
+              <video
+                v-if="isMotion(image.contentType, image.originalName)"
+                class="pointer-events-none aspect-video w-full bg-black object-contain"
+                :src="imageUrl(image.id)"
+                muted
+                playsinline
+                preload="metadata"
+                tabindex="-1"
+                draggable="false"
+              />
               <img
+                v-else
                 class="pointer-events-none aspect-video w-full bg-zinc-50 object-contain"
                 :src="imageUrl(image.id)"
                 :alt="image.originalName"
@@ -5280,12 +5521,12 @@ function formatSize(bytes: number): string {
                 </svg>
               </span>
               <span class="flex items-center justify-center border-t border-zinc-200 px-2 py-1.5">
-                <span class="py-1 text-xs">{{ pictureBusyId === item.id ? "Adding…" : "Add image" }}</span>
+                <span class="py-1 text-xs">{{ pictureBusyId === item.id ? "Adding…" : "Add image or video" }}</span>
               </span>
               <input
                 class="sr-only"
                 type="file"
-                accept="image/png,image/jpeg,image/gif,image/webp"
+                :accept="PICTURE_ACCEPT"
                 multiple
                 :disabled="pictureBusyId === item.id"
                 @change="addImage(item, block.id, $event)"
@@ -5297,11 +5538,11 @@ function formatSize(bytes: number): string {
               class="inline-block cursor-pointer rounded-lg border border-zinc-300 px-4 py-2 text-sm"
               :class="pictureBusyId === item.id ? 'pointer-events-none opacity-50' : ''"
             >
-              {{ pictureBusyId === item.id ? "Adding image…" : "Add image" }}
+              {{ pictureBusyId === item.id ? "Adding…" : "Add image or video" }}
               <input
                 class="sr-only"
                 type="file"
-                accept="image/png,image/jpeg,image/gif,image/webp"
+                :accept="PICTURE_ACCEPT"
                 multiple
                 :disabled="pictureBusyId === item.id"
                 @change="addImage(item, block.id, $event)"
@@ -5318,7 +5559,7 @@ function formatSize(bytes: number): string {
             </button>
           </div>
           <p class="mt-2 text-xs text-zinc-500">
-            Drag a picture onto another to change the order, or use the arrows. When a picture is added, choose Small, Medium, or Large and confirm it. Use the size label to change it later. Copy a picture and paste it into this block, another pictures block, or a pictures block on another page. Duplicate adds a copy in this block. You can still drop one into an assets block, or paste a PNG, JPG, GIF, or WEBP file from your computer.
+            Drag a picture onto another to change the order, or use the arrows. When a picture or video is added, choose Small, Medium, or Large and confirm it. Use the size label to change it later. Copy one and paste it into this block, another pictures block, or a pictures block on another page. Duplicate adds a copy in this block. You can still drop one into an assets block, or paste a PNG, JPG, GIF, WEBP, MP4, or MOV file from your computer.
           </p>
           </div>
           <div
@@ -5448,6 +5689,7 @@ function formatSize(bytes: number): string {
           </div>
           </div>
         </template>
+        </div>
         <div class="mt-4 flex flex-wrap gap-2">
           <button
             class="rounded-lg border border-zinc-300 px-3 py-2 text-sm disabled:opacity-40"
@@ -5601,6 +5843,15 @@ function formatSize(bytes: number): string {
         class="scroll-mt-56 bg-white shadow-sm"
         :class="isSubtitle(item) ? 'ml-8 rounded-xl border border-pea/50 p-4' : 'rounded-2xl border border-zinc-200 p-5'"
       >
+        <div class="grid grid-cols-1 items-start gap-x-4 md:grid-cols-6">
+        <button
+          v-if="sectionNoteMark(item)"
+          class="col-span-full mb-1 text-left text-xs font-semibold text-squid underline-offset-2 hover:underline"
+          type="button"
+          @click="openNotes(item.id)"
+        >
+          {{ sectionNoteMark(item)?.label }}
+        </button>
         <template
           v-for="block in item.blocks"
           :key="block.id"
@@ -5608,18 +5859,20 @@ function formatSize(bytes: number): string {
           <h3
             v-if="block.type === 'title' && shownTitle(item, block)"
             class="border-l-4 border-pea pl-3 font-semibold first:mt-0"
-            :class="isSubtitle(item) ? 'mt-6 text-base' : 'mt-8 text-lg'"
+            :class="[isSubtitle(item) ? 'mt-6 text-base' : 'mt-8 text-lg', blockColumnClass(block)]"
           >
             {{ shownTitle(item, block) }}
           </h3>
           <RichText
             v-else-if="block.type === 'text' && visibleText(item, block.body)"
             class="mt-3 max-w-3xl text-sm leading-6 text-zinc-600"
+            :class="blockColumnClass(block)"
             :text="visibleText(item, block.body)"
           />
           <div
             v-else-if="block.type === 'assets' && blockFiles(item, block.id).length"
             class="mt-2"
+            :class="blockColumnClass(block)"
           >
           <FileGroupTabs
             :groups="viewTabs(item)"
@@ -5655,8 +5908,17 @@ function formatSize(bytes: number): string {
               >
                 <template v-if="!soloHex(file)">
                   <SwatchStrip
-                    v-if="fileSwatches(file).length && !isLogo(liveContentType(file), shownFile(file).originalName)"
+                    v-if="fileSwatches(file).length && !isLogo(liveContentType(file), shownFile(file).originalName) && !isMotion(liveContentType(file), shownFile(file).originalName)"
                     :colors="fileSwatches(file)"
+                  />
+                  <video
+                    v-else-if="isMotion(liveContentType(file), shownFile(file).originalName)"
+                    class="pointer-events-none max-h-24 max-w-full object-contain"
+                    :src="previewUrl(file)"
+                    muted
+                    playsinline
+                    preload="metadata"
+                    tabindex="-1"
                   />
                   <img
                     v-else-if="isLogo(liveContentType(file), shownFile(file).originalName)"
@@ -5677,6 +5939,12 @@ function formatSize(bytes: number): string {
               >{{ groupName(item, file) }}</span>
               <AssetDate :value="assetFor(file)?.createdAt" />
             </button>
+            <FileNoteStatus
+              :asset-id="file.assetId"
+              :counts="assetNoteCounts"
+              :members="members"
+              :ready="noteCountsReady"
+            />
             <ul
               v-if="colorsOf(file).length"
               :class="soloHex(file) ? 'mt-2 space-y-0.5' : 'mt-2 space-y-1'"
@@ -5800,6 +6068,7 @@ function formatSize(bytes: number): string {
           <div
             v-if="blockPictures(item, block.id).length"
             class="mt-3 flex flex-wrap items-start gap-3"
+            :class="blockColumnClass(block)"
           >
             <PictureTile
               v-for="(image, index) in blockPictures(item, block.id)"
@@ -5807,6 +6076,7 @@ function formatSize(bytes: number): string {
               :src="imageUrl(image.id)"
               :alt="image.originalName"
               :size="image.displaySize"
+              :content-type="image.contentType"
               @open="openPictures(blockPictures(item, block.id), index)"
             />
           </div>
@@ -5815,6 +6085,7 @@ function formatSize(bytes: number): string {
           <div
             v-if="item.combinations.length"
             class="mt-4 grid gap-3 sm:grid-cols-2"
+            :class="blockColumnClass(block)"
           >
             <ColorCombinationCard
               v-for="combo in item.combinations"
@@ -5827,11 +6098,13 @@ function formatSize(bytes: number): string {
           <p
             v-else
             class="mt-3 text-sm text-zinc-500"
+            :class="blockColumnClass(block)"
           >
             No combinations yet.
           </p>
         </template>
         </template>
+        </div>
       </article>
     </div>
 
@@ -5924,7 +6197,7 @@ function formatSize(bytes: number): string {
 
     <ImageLightbox
       v-if="gallery"
-      :images="gallery.images.map((image) => ({ src: imageUrl(image.id), alt: image.originalName }))"
+      :images="gallery.images.map((image) => ({ src: imageUrl(image.id), alt: image.originalName, contentType: image.contentType }))"
       :start="gallery.index"
       @close="gallery = null"
     />
@@ -5998,6 +6271,12 @@ function formatSize(bytes: number): string {
                 </template>
               </p>
               <AssetDate :value="assetFor(openFile)?.createdAt" />
+              <FileNoteStatus
+                :asset-id="openFile.assetId"
+                :counts="assetNoteCounts"
+                :members="members"
+                :ready="noteCountsReady"
+              />
             </div>
             <button
               class="rounded-lg px-3 py-2 text-sm"
@@ -6020,6 +6299,16 @@ function formatSize(bytes: number): string {
                   :label="openFile.originalName"
                   :note="assetFor(openFile)?.combination?.note ?? ''"
                   :colors="fileCombinationColors(openFile)"
+                />
+                <video
+                  v-else-if="isMotion(liveContentType(openFile), shownFile(openFile).originalName)"
+                  class="max-h-[60vh] w-full object-contain"
+                  :src="previewUrl(openFile)"
+                  :aria-label="openFile.originalName"
+                  controls
+                  playsinline
+                  autoplay
+                  muted
                 />
                 <img
                   v-else-if="isLogo(liveContentType(openFile), shownFile(openFile).originalName)"
@@ -6253,8 +6542,17 @@ function formatSize(bytes: number): string {
                   @click="chooseAsset(asset)"
                 >
                   <span class="relative flex h-24 items-center justify-center overflow-hidden rounded-lg bg-zinc-100">
+                    <video
+                      v-if="asset.file && isMotion(asset.file.contentType, asset.file.originalName)"
+                      class="pointer-events-none max-h-20 max-w-full object-contain"
+                      :src="assetPreviewUrl(asset)"
+                      muted
+                      playsinline
+                      preload="metadata"
+                      tabindex="-1"
+                    />
                     <img
-                      v-if="asset.file && isLogo(asset.file.contentType, asset.file.originalName)"
+                      v-else-if="asset.file && isLogo(asset.file.contentType, asset.file.originalName)"
                       class="max-h-20 max-w-full object-contain"
                       :src="assetPreviewUrl(asset)"
                       :alt="asset.name"
@@ -6277,5 +6575,15 @@ function formatSize(bytes: number): string {
         </div>
       </div>
     </Teleport>
+    <PageNotes
+      v-if="notesOpen && !previewing"
+      :folder-id="folderId"
+      :folder-name="folderName"
+      :sections="noteSections"
+      :section-id="notesFocusId || noteSectionId"
+      :page-note-label="pageNoteMark?.label ?? ''"
+      :highlight-id="noteHighlightId"
+      @close="closeNotes"
+    />
   </section>
 </template>

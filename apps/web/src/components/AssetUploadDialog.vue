@@ -210,7 +210,7 @@ async function saveLink(): Promise<void> {
               Drop files here
             </p>
             <p class="mt-1 text-sm text-zinc-500">
-              PNG, PDF, AI, video, fonts, ZIP, or any other type.
+              PNG, PDF, AI, MP4, MOV, fonts, ZIP, or any other type.
             </p>
             <label class="mt-4 inline-flex cursor-pointer rounded-full bg-pea px-4 py-2 text-sm font-bold tracking-tight text-squid">
               {{ uploading ? "Uploading…" : "Choose files" }}

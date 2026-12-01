@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { isPreviewVideo } from "../file-url";
 
 const props = defineProps<{
-  images: { src: string; alt: string }[];
+  images: { src: string; alt: string; contentType?: string }[];
   start?: number;
 }>();
 
@@ -14,6 +15,7 @@ const frame = ref<HTMLElement | null>(null);
 const index = ref(0);
 const size = ref({ width: "0px", height: "0px" });
 const current = computed(() => props.images[index.value] ?? null);
+const currentVideo = computed(() => Boolean(current.value && isPreviewVideo(current.value.contentType ?? "", current.value.alt)));
 const multiple = computed(() => props.images.length > 1);
 const ready = computed(() => size.value.width !== "0px");
 
@@ -115,8 +117,18 @@ onBeforeUnmount(() => {
         class="absolute inset-0 flex items-center justify-center px-4 pb-14 pt-16 sm:px-20"
         @click.self="emit('close')"
       >
+        <video
+          v-if="current && currentVideo"
+          class="max-h-[70vh] max-w-full rounded-xl bg-black object-contain shadow-xl"
+          :src="current.src"
+          :aria-label="current.alt"
+          controls
+          playsinline
+          autoplay
+          muted
+        />
         <img
-          v-if="current"
+          v-else-if="current"
           class="rounded-xl bg-white object-contain shadow-xl"
           :class="ready ? '' : 'opacity-0'"
           :style="size"

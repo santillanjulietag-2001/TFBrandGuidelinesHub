@@ -15,6 +15,10 @@ test("a copied picture stays available for another section or page", async () =>
   assert.deepEqual(new Uint8Array(await pasted.arrayBuffer()), Uint8Array.from([1, 2, 3, 4]));
   assert.deepEqual(new Uint8Array(await stored.arrayBuffer()), Uint8Array.from([1, 2, 3, 4]));
 
+  const video = picturePasteFile(new File(["mov"], " clip.mov ", { type: "" }));
+  assert.equal(video.name, "clip.mov");
+  assert.equal(video.type, "video/quicktime");
+
   storeCopiedPicture(new File(["b"], "second.gif", { type: "image/gif" }), "medium");
   assert.equal(copiedPictureFile()?.name, "second.gif");
   assert.equal(copiedPictureFile()?.type, "image/gif");

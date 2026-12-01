@@ -189,3 +189,44 @@ export const accessPasses = sqliteTable("access_passes", {
   requestId: text("request_id").notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 });
+
+export const collaborationNotes = sqliteTable("collaboration_notes", {
+  id: text("id").primaryKey(),
+  brandId: text("brand_id")
+    .notNull()
+    .references(() => brands.id),
+  authorId: text("author_id")
+    .notNull()
+    .references(() => users.id),
+  body: text("body").notNull(),
+  targetType: text("target_type").notNull(),
+  targetId: text("target_id").notNull(),
+  categoryId: text("category_id").notNull().default(""),
+  assigneeId: text("assignee_id").references(() => users.id),
+  status: text("status").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  resolvedAt: integer("resolved_at", { mode: "timestamp_ms" }),
+  resolvedBy: text("resolved_by").references(() => users.id),
+});
+
+export const collaborationMentions = sqliteTable("collaboration_mentions", {
+  id: text("id").primaryKey(),
+  noteId: text("note_id")
+    .notNull()
+    .references(() => collaborationNotes.id),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id),
+});
+
+export const collaborationReads = sqliteTable("collaboration_reads", {
+  id: text("id").primaryKey(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id),
+  noteId: text("note_id")
+    .notNull()
+    .references(() => collaborationNotes.id),
+  readAt: integer("read_at", { mode: "timestamp_ms" }).notNull(),
+});

@@ -27,7 +27,7 @@ test("a copy sits beside the original with its own ids and a copy title", () => 
     title: "Colour",
     blocks: [
       { id: "title", type: "title", body: "" },
-      { id: "text", type: "text", body: "Use Pea." },
+      { id: "text", type: "text", body: "Use Pea.", columns: 2 },
       { id: "assets", type: "assets", body: "" },
     ],
     images: [{ blockId: "missing" }],
@@ -46,6 +46,7 @@ test("a copy sits beside the original with its own ids and a copy title", () => 
   assert.equal(copy.blocks?.[0]?.body, "Colour copy");
   assert.deepEqual(copy.blocks?.map((block) => block.id), ["title", "text", "assets"]);
   assert.equal(copy.blocks?.[1]?.body, "Use Pea.");
+  assert.equal(copy.blocks?.[1]?.columns, 2);
   assert.equal(copy.images?.[0]?.blockId, "missing");
   assert.equal(copy.files?.[0]?.blockId, "assets");
   assert.equal(copy.files?.[1]?.blockId, "assets");

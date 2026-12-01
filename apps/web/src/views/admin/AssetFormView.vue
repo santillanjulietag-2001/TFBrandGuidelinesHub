@@ -8,10 +8,11 @@ import AssetDate from "../../components/AssetDate.vue";
 import FavoriteButton from "../../components/FavoriteButton.vue";
 import FileKindMark from "../../components/FileKindMark.vue";
 import PdfPreview from "../../components/PdfPreview.vue";
+import NoteThread from "../../components/NoteThread.vue";
 import PeoplePicker from "../../components/PeoplePicker.vue";
 import RichTextEditor from "../../components/RichTextEditor.vue";
 import { isPdfFile, openDownload } from "../../download";
-import { isPreviewImage } from "../../file-url";
+import { isPreviewImage, isPreviewVideo } from "../../file-url";
 import { type WorkspaceMember } from "../../members";
 import { useCategoriesStore, type LibraryCategory } from "../../stores/categories";
 import { useSessionStore } from "../../stores/session";
@@ -709,10 +710,15 @@ function useAssetLink(): void {
 }
 
 const previewUrl = ref("");
+const previewVideo = ref(false);
 const fileStamp = ref(0);
 
 function isImageType(contentType: string, name = ""): boolean {
   return isPreviewImage(contentType, name);
+}
+
+function isVideoType(contentType: string, name = ""): boolean {
+  return isPreviewVideo(contentType, name);
 }
 
 function isImageFile(file: Asset["file"]): boolean {
@@ -744,7 +750,9 @@ watch(selectedFile, (file) => {
     URL.revokeObjectURL(previewUrl.value);
     previewUrl.value = "";
   }
-  if (file && isImageType(file.type, file.name)) {
+  previewVideo.value = false;
+  if (file && (isImageType(file.type, file.name) || isVideoType(file.type, file.name))) {
+    previewVideo.value = isVideoType(file.type, file.name);
     previewUrl.value = URL.createObjectURL(file);
   }
 });
@@ -1178,10 +1186,19 @@ captureBaseline();
       <div
         v-if="previewUrl || libraryPick || (assetId && currentFile)"
         class="relative mt-4 overflow-hidden rounded-xl bg-zinc-100"
-        :class="currentFile && isPdfFile(currentFile.contentType, currentFile.originalName) ? 'h-96' : 'flex h-40 items-center justify-center'"
+        :class="(currentFile && isPdfFile(currentFile.contentType, currentFile.originalName)) || previewVideo || (currentFile && isVideoType(currentFile.contentType, currentFile.originalName)) || (libraryPick && isVideoType(libraryPick.contentType, libraryPick.originalName)) ? 'h-96' : 'flex h-40 items-center justify-center'"
       >
+        <video
+          v-if="previewUrl && previewVideo"
+          class="h-full w-full object-contain"
+          :src="previewUrl"
+          :aria-label="previewName"
+          controls
+          playsinline
+          muted
+        />
         <img
-          v-if="previewUrl"
+          v-else-if="previewUrl"
           class="max-h-36 max-w-full object-contain"
           :src="previewUrl"
           :alt="previewName"
@@ -1190,12 +1207,30 @@ captureBaseline();
           v-else-if="assetId && currentFile && isPdfFile(currentFile.contentType, currentFile.originalName)"
           :src="currentFileSrc"
         />
+        <video
+          v-else-if="libraryPick && isVideoType(libraryPick.contentType, libraryPick.originalName)"
+          class="h-full w-full object-contain"
+          :src="'/api/admin/assets/' + libraryPick.id + '/file?inline=1'"
+          :aria-label="libraryPick.name"
+          controls
+          playsinline
+          muted
+        />
         <img
           v-else-if="libraryPick && isImageType(libraryPick.contentType, libraryPick.originalName)"
           class="max-h-36 max-w-full object-contain"
           :src="'/api/admin/assets/' + libraryPick.id + '/file?inline=1'"
           :alt="libraryPick.name"
         >
+        <video
+          v-else-if="assetId && currentFile && isVideoType(currentFile.contentType, currentFile.originalName)"
+          class="h-full w-full object-contain"
+          :src="currentFileSrc"
+          :aria-label="currentFile.originalName"
+          controls
+          playsinline
+          muted
+        />
         <img
           v-else-if="assetId && currentFile && isImageFile(currentFile)"
           class="max-h-36 max-w-full object-contain"
@@ -1884,6 +1919,14 @@ captureBaseline();
         </button>
       </div>
     </form>
+    <NoteThread
+      v-if="assetId"
+      class="mt-10 border-t border-zinc-200 pt-6"
+      target-type="asset"
+      :target-id="assetId"
+      :category-id="categoryId"
+      :highlight-id="typeof route.query.note === 'string' ? route.query.note : ''"
+    />
     </div>
     <Teleport to="body">
       <div

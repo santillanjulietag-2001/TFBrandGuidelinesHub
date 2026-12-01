@@ -4,6 +4,7 @@ import { storeToRefs } from "pinia";
 import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api } from "../../api";
+import { noteCountMark, sumNoteCounts, type NoteCount } from "../../collaboration";
 import { sectionInsertIndex, selectSections } from "../../section-selection";
 import { adminSidebarMax, adminSidebarMin, clampAdminSidebarWidth, storedAdminSidebarWidth } from "../../sidebar-width";
 import { useCategoriesStore, type LibraryCategory, type PageSectionLink } from "../../stores/categories";
@@ -182,7 +183,9 @@ const fillerActive = computed(() => route.name === "filler");
 const homeActive = computed(() => route.name === "home-settings");
 const simplifiedActive = computed(() => route.name === "simplified");
 const accessActive = computed(() => route.name === "access");
+const inboxActive = computed(() => route.name === "inbox");
 const pendingAccess = ref(0);
+const inboxCount = ref(0);
 
 async function refreshAccessCount(): Promise<void> {
   try {
@@ -194,6 +197,53 @@ async function refreshAccessCount(): Promise<void> {
 }
 
 provide("refreshAccessCount", refreshAccessCount);
+
+async function refreshInboxCount(): Promise<void> {
+  try {
+    const loaded = await api<{ count: number }>("/api/admin/notes/inbox");
+    inboxCount.value = loaded.count;
+  } catch {
+    inboxCount.value = 0;
+  }
+}
+
+provide("refreshInboxCount", refreshInboxCount);
+
+const assetNoteCounts = ref<Record<string, NoteCount>>({});
+const placeNoteCounts = ref<Record<string, NoteCount>>({});
+const noteCountsReady = ref(false);
+
+async function refreshAssetNotes(): Promise<void> {
+  try {
+    const loaded = await api<{ assets: Record<string, NoteCount>; places: Record<string, NoteCount> }>("/api/admin/notes/assets");
+    assetNoteCounts.value = loaded.assets ?? {};
+    placeNoteCounts.value = loaded.places ?? {};
+  } catch {
+    assetNoteCounts.value = {};
+    placeNoteCounts.value = {};
+  } finally {
+    noteCountsReady.value = true;
+  }
+}
+
+provide("refreshAssetNotes", refreshAssetNotes);
+provide("assetNoteCounts", assetNoteCounts);
+provide("placeNoteCounts", placeNoteCounts);
+provide("noteCountsReady", noteCountsReady);
+
+function sectionNoteMark(section: PageSectionLink): { label: string; task: boolean } | null {
+  const seen = new Set<string>();
+  const parts: (NoteCount | undefined)[] = [placeNoteCounts.value[section.id]];
+  for (const id of section.assetIds ?? []) {
+    if (seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    parts.push(assetNoteCounts.value[id]);
+  }
+  return noteCountMark(sumNoteCounts(parts));
+}
+
 const libraryActive = computed(() => route.path === "/admin" || route.path.startsWith("/admin/assets") || route.path.startsWith("/admin/palettes"));
 
 function siblingsOf(category: LibraryCategory): LibraryCategory[] {
@@ -248,6 +298,10 @@ function openSimplified(): void {
 
 function openAccess(): void {
   void router.push({ name: "access" });
+}
+
+function openInbox(): void {
+  void router.push({ name: "inbox" });
 }
 
 function openDrafts(): void {
@@ -925,6 +979,8 @@ onMounted(async () => {
   await library.load();
   void library.loadOutlines();
   void refreshAccessCount();
+  void refreshInboxCount();
+  void refreshAssetNotes();
   if (openIds.value.length === 0) {
     openIds.value = roots.value.map((category) => category.id);
   }
@@ -1188,6 +1244,37 @@ onBeforeUnmount(() => {
             v-if="pendingAccess"
             class="rounded-full bg-pea px-2 py-0.5 text-xs font-bold text-squid"
           >{{ pendingAccess > 9 ? "9+" : pendingAccess }}</span>
+        </button>
+        <button
+          class="mt-1 flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left"
+          :class="inboxActive ? 'bg-mint font-semibold text-parsnip' : 'text-squid hover:bg-parsnip'"
+          type="button"
+          :aria-label="inboxCount ? 'Tasks & Comments, ' + inboxCount + ' waiting' : 'Tasks & Comments'"
+          @click="openInbox"
+        >
+          <svg
+            class="h-4 w-4"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M3 3.2h10a1.2 1.2 0 0 1 1.2 1.2v7.2a1.2 1.2 0 0 1-1.2 1.2H3A1.2 1.2 0 0 1 1.8 11.6V4.4A1.2 1.2 0 0 1 3 3.2Z"
+              stroke="currentColor"
+              stroke-width="1.4"
+            />
+            <path
+              d="M2.2 4.2 8 8.4l5.8-4.2"
+              stroke="currentColor"
+              stroke-width="1.4"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span class="min-w-0 flex-1">Tasks & Comments</span>
+          <span
+            v-if="inboxCount"
+            class="rounded-full bg-pea px-2 py-0.5 text-xs font-bold text-squid"
+          >{{ inboxCount > 9 ? "9+" : inboxCount }}</span>
         </button>
         <button
           class="mt-1 flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left"
@@ -1556,14 +1643,19 @@ onBeforeUnmount(() => {
               >
               <button
                 v-else
-                class="min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-left text-sm"
+                class="flex min-w-0 flex-1 items-center gap-1 rounded-lg px-2 py-1 text-left text-sm"
                 :class="sectionActive(row.category.id, section.id) ? 'bg-pea font-semibold text-squid' : 'text-squid/80 hover:bg-parsnip'"
                 type="button"
-                :title="section.title"
+                :title="sectionNoteMark(section) ? section.title + ' · ' + sectionNoteMark(section)?.label : section.title"
                 @click="onSectionClick(row.category.id, section.id, $event)"
                 @dblclick.stop.prevent="startSectionRename(row.category.id, section)"
               >
-                {{ section.title }}
+                <span class="min-w-0 truncate">{{ section.title }}</span>
+                <span
+                  v-if="sectionNoteMark(section)"
+                  class="shrink-0 text-[11px] font-semibold"
+                  :class="sectionActive(row.category.id, section.id) ? 'text-squid' : 'text-zinc-500'"
+                >{{ sectionNoteMark(section)?.label }}</span>
               </button>
               <button
                 class="grid h-7 w-5 shrink-0 place-items-center rounded text-zinc-400 opacity-0 hover:text-zinc-800 focus:opacity-100 disabled:opacity-40 group-hover/section:opacity-100 group-focus-within/section:opacity-100"

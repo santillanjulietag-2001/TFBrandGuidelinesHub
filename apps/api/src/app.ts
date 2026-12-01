@@ -5,6 +5,7 @@ import { healthResponseSchema } from "@tfhub/shared";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import { registerAdminRoutes } from "./routes/admin.ts";
+import { registerCollaborationRoutes } from "./routes/collaboration.ts";
 import type { AssistantCompletion } from "./assistant/model.ts";
 import type { FillerDraft } from "./filler/plan.ts";
 import { registerAssistantRoutes } from "./routes/assistant.ts";
@@ -54,6 +55,7 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
     });
   });
 
+  registerCollaborationRoutes(app, { db: dependencies.db });
   registerAdminRoutes(app, {
     db: dependencies.db,
     cookieSecure: dependencies.cookieSecure,

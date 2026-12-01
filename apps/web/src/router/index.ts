@@ -10,6 +10,7 @@ import CategoriesView from "../views/admin/CategoriesView.vue";
 import DashboardView from "../views/admin/DashboardView.vue";
 import DeletedAssetsView from "../views/admin/DeletedAssetsView.vue";
 import HomeSettingsView from "../views/admin/HomeSettingsView.vue";
+import InboxView from "../views/admin/InboxView.vue";
 import LoginView from "../views/admin/LoginView.vue";
 import ProfileView from "../views/admin/ProfileView.vue";
 import HomeView from "../views/HomeView.vue";
@@ -53,6 +54,7 @@ export const router = createRouter({
         { path: "drafts", name: "drafts", component: AssetsView },
         { path: "deleted", name: "deleted-assets", component: DeletedAssetsView },
         { path: "access", name: "access", component: AccessRequestsView },
+        { path: "inbox", name: "inbox", component: InboxView },
         { path: "assistant", name: "assistant", component: AssistantView },
         { path: "filler", name: "filler", component: FillerView },
         { path: "dashboard", name: "dashboard", component: DashboardView },

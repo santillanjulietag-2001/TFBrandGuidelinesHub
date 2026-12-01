@@ -602,11 +602,18 @@ test("frequent questions are public and the admin report ranks what people ask",
     });
     assert.equal(report.statusCode, 200);
     assert.equal(report.headers["cache-control"], "no-store");
-    const questions = report.json().questions as { question: string; count: number; fromList: number; typed: number }[];
+    const questions = report.json().questions as {
+      question: string;
+      count: number;
+      fromList: number;
+      typed: number;
+      typedQuestions: { question: string; count: number }[];
+    }[];
     assert.equal(questions[0]?.question, "What is the hero colour?");
     assert.equal(questions[0]?.count, 2);
     assert.equal(questions[0]?.fromList, 1);
     assert.equal(questions[0]?.typed, 1);
+    assert.deepEqual(questions[0]?.typedQuestions, [{ question: "What's the hero color?", count: 1 }]);
     assert.equal(questions.some((item) => item.question === "Where is the logo file?" && item.typed === 1), true);
 
     assert.equal((await app.inject({

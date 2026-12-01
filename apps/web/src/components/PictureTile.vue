@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { isPreviewVideo } from "../file-url";
 import { pictureFrameClass } from "../picture-size";
 
-defineProps<{
+const props = defineProps<{
   src: string;
   alt: string;
   size?: string;
+  contentType?: string;
 }>();
 
 const emit = defineEmits<{
@@ -20,7 +22,17 @@ const emit = defineEmits<{
     :aria-label="'View ' + alt + ' larger'"
     @click="emit('open')"
   >
+    <video
+      v-if="isPreviewVideo(contentType ?? '', alt)"
+      class="pointer-events-none aspect-video w-full bg-black object-contain"
+      :src="src"
+      muted
+      playsinline
+      preload="metadata"
+      tabindex="-1"
+    />
     <img
+      v-else
       class="w-full"
       :src="src"
       :alt="alt"
@@ -30,6 +42,16 @@ const emit = defineEmits<{
       aria-hidden="true"
     >
       <svg
+        v-if="isPreviewVideo(props.contentType ?? '', props.alt)"
+        class="ml-0.5 h-4 w-4"
+        viewBox="0 0 24 24"
+        fill="currentColor"
+        aria-hidden="true"
+      >
+        <path d="M8 5.5v13l11-6.5-11-6.5Z" />
+      </svg>
+      <svg
+        v-else
         class="h-4 w-4"
         viewBox="0 0 24 24"
         fill="none"

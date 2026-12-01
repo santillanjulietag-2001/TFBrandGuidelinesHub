@@ -91,6 +91,23 @@ export {
   submitAccessRequest,
 } from "./access-requests.ts";
 export type { AccessRequest, AccessRequestPerson, AccessRequestStatus } from "./access-requests.ts";
+export {
+  assetNoteCounts,
+  collaborationInbox,
+  collaborationNoteCounts,
+  createCollaborationNote,
+  deleteCollaborationNote,
+  getCollaborationNote,
+  listAssetCollaborationNotes,
+  listCollaborationNotes,
+  markCollaborationNotesRead,
+  noteFiles,
+  notePlaces,
+  sectionHeadings,
+  sectionTitle,
+  setCollaborationNoteStatus,
+} from "./collaboration.ts";
+export type { CollaborationNote, CommentedAsset, NoteCount, NoteFile, NotePlace, NoteStatus, NoteTargetType } from "./collaboration.ts";
 export { findRepoRoot, loadRepoEnv } from "./repo-root.ts";
 export { appMeta } from "./schema.ts";
 export { ensureAdmin, ensureBrandTeam, seedSampleBrand, slugify } from "./seed.ts";

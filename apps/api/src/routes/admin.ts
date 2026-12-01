@@ -102,7 +102,7 @@ import {
   verifyPassword,
 } from "../auth/passwords.ts";
 import { applyImportedPages, brandManualApplySchema } from "../brand-manual/apply-manual.ts";
-import { canPreviewFile, contentDisposition, servedContentType } from "../file-response.ts";
+import { canPreviewFile, contentDisposition, firstHeader, pagePictureType, replyWithFile } from "../file-response.ts";
 import { pagesFromManual } from "../brand-manual/parse-manual.ts";
 import { ManualReadError, readManualLines } from "../brand-manual/read-manual.ts";
 import { PaletteReadError, readPalette } from "../palettes/read-palette.ts";
@@ -1089,11 +1089,8 @@ export function registerAdminRoutes(
     }
     const bytes = await options.storage.read(file.storageKey);
     const inline = (request.query as { inline?: string }).inline === "1" && canPreviewFile(file.contentType, file.originalName);
-    reply.header("x-content-type-options", "nosniff");
     reply.header("cache-control", "no-store");
-    reply.header("content-type", servedContentType(file.contentType, file.originalName));
-    reply.header("content-disposition", contentDisposition(inline ? "inline" : "attachment", file.originalName));
-    return reply.send(Buffer.from(bytes));
+    return replyWithFile(reply, bytes, file.contentType, file.originalName, inline ? "inline" : "attachment", firstHeader(request.headers.range));
   });
 
   app.post("/api/admin/assets/:id/fonts/:fontId/file", async (request, reply) => {
@@ -1370,12 +1367,12 @@ export function registerAdminRoutes(
       return reply.code(400).send({ message: "The file could not be read." });
     }
     if (!uploaded) {
-      return reply.code(400).send({ message: "Choose an image to upload." });
+      return reply.code(400).send({ message: "Choose an image or video to upload." });
     }
-    const contentType = uploaded.mimetype || "";
-    if (!canPreview(contentType)) {
+    const contentType = pagePictureType(uploaded.mimetype || "", uploaded.filename || "");
+    if (!contentType) {
       uploaded.file.resume();
-      return reply.code(400).send({ message: "Choose a PNG, JPG, GIF, or WEBP image." });
+      return reply.code(400).send({ message: "Choose a PNG, JPG, GIF, WEBP, MP4, or MOV file." });
     }
     const stored = await storeUpload(options.storage, uploaded.file, contentType, "pages/");
     if (!stored) {
@@ -1396,7 +1393,7 @@ export function registerAdminRoutes(
     }
     const params = request.params as { id: string; imageId: string };
     const page = await getGuidelinePage(options.db, params.id);
-    let image: { id: string; storageKey: string; contentType: string } | undefined;
+    let image: { id: string; storageKey: string; originalName: string; contentType: string } | undefined;
     try {
       const document = page ? guidelinePageSchema.safeParse(JSON.parse(page.document)) : null;
       image = document?.success
@@ -1409,10 +1406,7 @@ export function registerAdminRoutes(
       return reply.code(404).send({ message: "Image not found." });
     }
     const bytes = await options.storage.read(image.storageKey);
-    reply.header("x-content-type-options", "nosniff");
-    reply.header("content-type", image.contentType);
-    reply.header("content-disposition", "inline");
-    return reply.send(Buffer.from(bytes));
+    return replyWithFile(reply, bytes, image.contentType, image.originalName, "inline", firstHeader(request.headers.range));
   });
 
   app.post("/api/admin/categories/:id/page/files", async (request, reply) => {
@@ -1483,10 +1477,7 @@ export function registerAdminRoutes(
     }
     const bytes = await options.storage.read(storageKey);
     const inline = (request.query as { inline?: string }).inline === "1" && canPreviewFile(contentType, originalName);
-    reply.header("x-content-type-options", "nosniff");
-    reply.header("content-type", servedContentType(contentType, originalName));
-    reply.header("content-disposition", contentDisposition(inline ? "inline" : "attachment", originalName));
-    return reply.send(Buffer.from(bytes));
+    return replyWithFile(reply, bytes, contentType, originalName, inline ? "inline" : "attachment", firstHeader(request.headers.range));
   });
 
   app.post("/api/admin/brand-manual", async (request, reply) => {
@@ -1542,10 +1533,6 @@ export function registerAdminRoutes(
       return reply.code(400).send({ message });
     }
   });
-}
-
-function canPreview(contentType: string): boolean {
-  return contentType === "image/jpeg" || contentType === "image/png" || contentType === "image/gif" || contentType === "image/webp";
 }
 
 function readGuidelinePage(document: string): GuidelinePage | null {

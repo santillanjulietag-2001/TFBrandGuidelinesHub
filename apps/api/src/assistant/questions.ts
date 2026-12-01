@@ -5,11 +5,17 @@ export type QuestionAsk = {
   createdAt: number;
 };
 
+export type TypedQuestion = {
+  question: string;
+  count: number;
+};
+
 export type QuestionReportItem = {
   question: string;
   count: number;
   fromList: number;
   typed: number;
+  typedQuestions: TypedQuestion[];
   lastAskedAt: number;
 };
 
@@ -20,6 +26,7 @@ type Cluster = {
   live: boolean;
   label: string;
   phrases: Map<string, PhraseStat>;
+  typedPhrases: Map<string, PhraseStat>;
   fromList: number;
   typed: number;
   lastAskedAt: number;
@@ -54,6 +61,10 @@ export function buildQuestionReport(
       cluster.fromList += 1;
     } else {
       cluster.typed += 1;
+      if (phrase.length > 0) {
+        const typedCurrent = cluster.typedPhrases.get(phrase) ?? { count: 0, last: 0 };
+        cluster.typedPhrases.set(phrase, { count: typedCurrent.count + 1, last: ask.createdAt });
+      }
     }
     if (ask.createdAt >= cluster.lastAskedAt) {
       cluster.lastAskedAt = ask.createdAt;
@@ -67,6 +78,7 @@ export function buildQuestionReport(
       count: cluster.fromList + cluster.typed,
       fromList: cluster.fromList,
       typed: cluster.typed,
+      typedQuestions: listedTypedQuestions(cluster.typedPhrases),
       lastAskedAt: cluster.lastAskedAt,
     }))
     .sort((left, right) => right.count - left.count || right.lastAskedAt - left.lastAskedAt || left.question.localeCompare(right.question))
@@ -196,10 +208,17 @@ function emptyCluster(faqId: string | null, live: boolean, label: string): Clust
     live,
     label,
     phrases: new Map(),
+    typedPhrases: new Map(),
     fromList: 0,
     typed: 0,
     lastAskedAt: 0,
   };
+}
+
+function listedTypedQuestions(phrases: Map<string, PhraseStat>): TypedQuestion[] {
+  return [...phrases.entries()]
+    .sort((left, right) => right[1].last - left[1].last || right[1].count - left[1].count || left[0].localeCompare(right[0]))
+    .map(([question, stats]) => ({ question, count: stats.count }));
 }
 
 function topPhrase(phrases: Map<string, PhraseStat>): string {

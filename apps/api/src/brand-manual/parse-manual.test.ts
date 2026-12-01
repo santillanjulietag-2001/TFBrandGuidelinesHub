@@ -261,3 +261,43 @@ test("a subcategory keeps every title in the order it was arranged", () => {
     ["screen", "Screen"],
   ]);
 });
+
+test("text, pictures, and assets keep a column width of one half or one third", () => {
+  const parsed = guidelinePageSchema.safeParse({
+    intro: "",
+    sections: [{
+      id: "layout",
+      title: "Layout",
+      kind: "text",
+      blocks: [
+        { id: "title", type: "title", body: "Layout", columns: 2 },
+        { id: "copy", type: "text", body: "Beside the picture.", columns: 2 },
+        { id: "shots", type: "pictures", columns: 2 },
+        { id: "files", type: "assets", columns: 3 },
+        { id: "wide", type: "text", body: "Full width.", columns: 1 },
+      ],
+    }],
+  });
+  assert.equal(parsed.success, true);
+  if (!parsed.success) {
+    return;
+  }
+  const section = parsed.data.sections[0];
+  assert.ok(section);
+  const blocks = layoutBlocks(section);
+  assert.equal(blocks.find((block) => block.id === "title")?.columns, undefined);
+  assert.equal(blocks.find((block) => block.id === "copy")?.columns, 2);
+  assert.equal(blocks.find((block) => block.id === "shots")?.columns, 2);
+  assert.equal(blocks.find((block) => block.id === "files")?.columns, 3);
+  assert.equal(blocks.find((block) => block.id === "wide")?.columns, undefined);
+  const rejected = guidelinePageSchema.safeParse({
+    intro: "",
+    sections: [{
+      id: "layout",
+      title: "Layout",
+      kind: "text",
+      blocks: [{ id: "copy", type: "text", body: "No", columns: 4 }],
+    }],
+  });
+  assert.equal(rejected.success, false);
+});

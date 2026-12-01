@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { embedCode } from "@tfhub/shared";
 import { storeToRefs } from "pinia";
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, watch, type Ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api, uploadFile } from "../../api";
+import { noteCountMark, type NoteCount } from "../../collaboration";
 import AssetDate from "../../components/AssetDate.vue";
+import AssetNoteBadge from "../../components/AssetNoteBadge.vue";
 import AssetUploadDialog from "../../components/AssetUploadDialog.vue";
 import BackButton from "../../components/BackButton.vue";
 import FavoriteButton from "../../components/FavoriteButton.vue";
 import FileKindMark from "../../components/FileKindMark.vue";
 import FileLayoutToggle from "../../components/FileLayoutToggle.vue";
 import NewAssetTile from "../../components/NewAssetTile.vue";
+import NoteThread from "../../components/NoteThread.vue";
 import PdfPreview from "../../components/PdfPreview.vue";
 import PreviewImage from "../../components/PreviewImage.vue";
 import PeoplePicker from "../../components/PeoplePicker.vue";
@@ -19,7 +22,7 @@ import SimplifiedToggle from "../../components/SimplifiedToggle.vue";
 import { beginDownload, fileExtension, isPdfFile, openDownload } from "../../download";
 import { archivePath, downloadExtensionLabel, packedFilePath, packedFiles, packedLinks, type PackedFile, zipFileName } from "../../pack";
 import { presentAssetTypes } from "../../file-kind-tone";
-import { inlineFileSrc, isPreviewImage } from "../../file-url";
+import { inlineFileSrc, isPreviewImage, isPreviewVideo } from "../../file-url";
 import { useFileLayout } from "../../file-layout";
 import { selectSections } from "../../section-selection";
 import { assetByMember, creatorName, sortMembers, type WorkspaceMember } from "../../members";
@@ -60,7 +63,9 @@ const session = useSessionStore();
 const library = useCategoriesStore();
 const { categories } = storeToRefs(library);
 const assets = ref<Asset[]>([]);
+const assetNotes = inject<Ref<Record<string, NoteCount>>>("assetNoteCounts", ref({}));
 const members = ref<WorkspaceMember[]>([]);
+provide("workspaceMembers", members);
 const query = ref("");
 const assetType = ref("all");
 const subcategory = ref("all");
@@ -141,7 +146,7 @@ const latestVersion = computed(() => versions.value.reduce<SimplifiedVersion | n
   }
   return latest;
 }, null));
-const checkboxVersion = computed(() => focusedVersion.value ?? latestVersion.value);
+const checkboxVersion = computed(() => selectedVersion.value ?? editingVersion.value ?? latestVersion.value);
 const simplifiedAssetsVisible = computed(() => !simplifiedView.value || Boolean(focusedVersion.value));
 let versionWrites = Promise.resolve();
 
@@ -744,6 +749,10 @@ function assetImageSrc(asset: { id: string; file: AssetFile }): string {
 
 function isImage(file: AssetFile): boolean {
   return Boolean(file && isPreviewImage(file.contentType, file.originalName));
+}
+
+function isVideo(file: AssetFile): boolean {
+  return Boolean(file && isPreviewVideo(file.contentType, file.originalName));
 }
 
 function closePreview(): void {
@@ -1468,6 +1477,17 @@ function selectVersion(id: string): void {
   selectedVersionId.value = selectedVersionId.value === id ? "" : id;
 }
 
+function pickCheckboxVersion(id: string): void {
+  if (!versions.value.some((version) => version.id === id)) {
+    return;
+  }
+  shareError.value = "";
+  selectedVersionId.value = id;
+  if (editingVersionId.value && editingVersionId.value !== id) {
+    void router.replace({ name: "simplified", query: { ...route.query, version: id } });
+  }
+}
+
 function openVersion(id: string): void {
   shareError.value = "";
   selectedVersionId.value = id;
@@ -1484,6 +1504,10 @@ function closeVersion(): void {
   const query = { ...route.query };
   delete query.version;
   void router.push({ name: "simplified", query });
+}
+
+function assetNoteMark(id: string): { label: string; task: boolean } | null {
+  return noteCountMark(assetNotes.value[id]);
 }
 
 onMounted(async () => {
@@ -2018,6 +2042,13 @@ onBeforeUnmount(() => {
                 />
               </svg>
             </button>
+            <AssetNoteBadge
+              v-if="!previewing && layout !== 'list' && assetNoteMark(asset.id)"
+              :asset-id="asset.id"
+              :label="assetNoteMark(asset.id)?.label ?? ''"
+              :task="assetNoteMark(asset.id)?.task ?? false"
+              :members="members"
+            />
             <component
               :is="previewing || asset.palette?.role === 'group' ? 'button' : 'router-link'"
               class="text-left"
@@ -2035,11 +2066,13 @@ onBeforeUnmount(() => {
                   :style="{ backgroundColor: swatchHex(asset) }"
                 />
                 <PreviewImage
-                  v-else-if="isImage(asset.file)"
+                  v-else-if="isImage(asset.file) || isVideo(asset.file)"
                   class="h-full w-full"
                   :class="layout === 'list' ? 'object-contain' : 'object-cover'"
                   :src="assetImageSrc(asset)"
                   :alt="displayName(asset)"
+                  :content-type="asset.file?.contentType"
+                  :name="asset.file?.originalName"
                 />
                 <span
                   v-else-if="asset.palette?.role === 'group' && paletteMembers(asset).length"
@@ -2105,6 +2138,14 @@ onBeforeUnmount(() => {
                       {{ fileKind(asset) || "No file" }}<span v-if="asset.file"> | {{ formatSize(asset.file.sizeBytes) }}</span><span v-else-if="linkHost(asset)"> | {{ linkHost(asset) }}</span>
                     </template>
                   </p>
+                  <AssetNoteBadge
+                    v-if="!previewing && layout === 'list' && assetNoteMark(asset.id)"
+                    inline
+                    :asset-id="asset.id"
+                    :label="assetNoteMark(asset.id)?.label ?? ''"
+                    :task="assetNoteMark(asset.id)?.task ?? false"
+                    :members="members"
+                  />
                   <AssetDate :value="asset.createdAt" />
                   <PeoplePicker
                     v-if="!previewing"
@@ -2210,7 +2251,10 @@ onBeforeUnmount(() => {
                 class="mt-2 px-1"
                 :checked="inSimplified(asset)"
                 :label="checkboxVersion?.name"
+                :versions="versions"
+                :version-id="checkboxVersion?.id"
                 @change="toggleSimplified(asset, $event)"
+                @pick="pickCheckboxVersion"
               />
               <ul
                 v-if="asset.colors?.length"
@@ -2309,7 +2353,7 @@ onBeforeUnmount(() => {
         @click.self="closePreview"
       >
         <div
-          class="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl"
+          class="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-y-auto rounded-2xl bg-white shadow-xl"
           role="dialog"
           aria-modal="true"
           :aria-label="displayName(openAsset)"
@@ -2328,7 +2372,10 @@ onBeforeUnmount(() => {
                 class="mt-2"
                 :checked="inSimplified(openAsset)"
                 :label="checkboxVersion?.name"
+                :versions="versions"
+                :version-id="checkboxVersion?.id"
                 @change="toggleSimplified(openAsset, $event)"
+                @pick="pickCheckboxVersion"
               />
               <PeoplePicker
                 v-if="!previewing"
@@ -2374,7 +2421,10 @@ onBeforeUnmount(() => {
                       v-if="!previewing"
                       :checked="inSimplified(member)"
                       :label="checkboxVersion?.name"
+                      :versions="versions"
+                      :version-id="checkboxVersion?.id"
                       @change="toggleSimplified(member, $event)"
+                      @pick="pickCheckboxVersion"
                     />
                     <AssetDate :value="member.createdAt" />
                     <router-link
@@ -2480,12 +2530,23 @@ onBeforeUnmount(() => {
             class="relative mx-5 overflow-hidden rounded-xl bg-zinc-100"
             :class="openAsset.file && isPdfFile(openAsset.file.contentType, openAsset.file.originalName)
               ? 'h-[65vh]'
-              : colorSpecs(openAsset).length || packedFiles(openAsset).length
-                ? 'flex h-48 items-center justify-center'
-                : 'flex min-h-72 flex-1 items-center justify-center'"
+              : isVideo(openAsset.file)
+                ? 'flex min-h-72 flex-1 items-center justify-center'
+                : colorSpecs(openAsset).length || packedFiles(openAsset).length
+                  ? 'flex h-48 items-center justify-center'
+                  : 'flex min-h-72 flex-1 items-center justify-center'"
           >
+            <PreviewImage
+              v-if="isVideo(openAsset.file)"
+              class="max-h-[60vh] w-full object-contain"
+              :src="assetImageSrc(openAsset)"
+              :alt="displayName(openAsset)"
+              :content-type="openAsset.file?.contentType"
+              :name="openAsset.file?.originalName"
+              controls
+            />
             <img
-              v-if="isImage(openAsset.file)"
+              v-else-if="isImage(openAsset.file)"
               class="max-w-full object-contain"
               :class="packedFiles(openAsset).length ? 'max-h-44' : 'max-h-[60vh]'"
               :src="assetImageSrc(openAsset)"
@@ -2608,6 +2669,17 @@ onBeforeUnmount(() => {
             >
               {{ openAsset.palette?.role === "group" ? "Download colors" : embedSnippetOf(openAsset) ? (copiedKey === "embed:" + openAsset.id ? "Copied" : "Copy code") : openAsset.link && !openAsset.file ? "Open link" : "Download" }}
             </button>
+          </div>
+          <div
+            v-if="!previewing"
+            class="border-t border-zinc-200 px-5 py-4"
+          >
+            <NoteThread
+              target-type="asset"
+              :target-id="openAsset.id"
+              :category-id="openAsset.categoryId ?? ''"
+              :highlight-id="typeof route.query.note === 'string' ? route.query.note : ''"
+            />
           </div>
         </div>
       </div>

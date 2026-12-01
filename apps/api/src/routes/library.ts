@@ -26,7 +26,7 @@ import { accessRequestSchema, guidelinePageSchema } from "@tfhub/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { accessCookie, accessCookieName, hashToken, readCookie } from "../auth/passwords.ts";
 import { sendAssetArchive } from "../asset-archive.ts";
-import { canPreviewFile, contentDisposition, servedContentType } from "../file-response.ts";
+import { canPreviewFile, firstHeader, replyWithFile } from "../file-response.ts";
 import { searchIndex } from "../search-index.ts";
 import type { FileStorage } from "../storage/file-storage.ts";
 
@@ -271,10 +271,7 @@ export function registerLibraryRoutes(app: FastifyInstance, options: LibraryOpti
       return reply.code(404).send({ message: "Image not found." });
     }
     const bytes = await options.storage.read(image.storageKey);
-    reply.header("x-content-type-options", "nosniff");
-    reply.header("content-type", image.contentType);
-    reply.header("content-disposition", "inline");
-    return reply.send(Buffer.from(bytes));
+    return replyWithFile(reply, bytes, image.contentType, image.originalName, "inline", firstHeader(request.headers.range));
   });
 
   app.get("/api/library/categories/:id/page/files/:fileId", async (request, reply) => {
@@ -306,7 +303,7 @@ export function registerLibraryRoutes(app: FastifyInstance, options: LibraryOpti
       return reply.code(404).send({ message: "File not found." });
     }
     const bytes = await options.storage.read(storageKey);
-    return sendFile(reply, bytes, originalName, contentType, request.query);
+    return sendFile(reply, bytes, originalName, contentType, request.query, request.headers.range);
   });
 
   app.get("/api/library/assets/:id/file", async (request, reply) => {
@@ -320,7 +317,7 @@ export function registerLibraryRoutes(app: FastifyInstance, options: LibraryOpti
       return reply.code(404).send({ message: "File not found." });
     }
     const bytes = await options.storage.read(file.storageKey);
-    return sendFile(reply, bytes, file.originalName, file.contentType, request.query);
+    return sendFile(reply, bytes, file.originalName, file.contentType, request.query, request.headers.range);
   });
 
   app.get("/api/library/assets/:id/fonts/:fontId/file", async (request, reply) => {
@@ -334,7 +331,7 @@ export function registerLibraryRoutes(app: FastifyInstance, options: LibraryOpti
       return reply.code(404).send({ message: "File not found." });
     }
     const bytes = await options.storage.read(file.storageKey);
-    return sendFile(reply, bytes, file.originalName, file.contentType, request.query);
+    return sendFile(reply, bytes, file.originalName, file.contentType, request.query, request.headers.range);
   });
 
   app.get("/api/library/assets/:id/downloads/:downloadId/file", async (request, reply) => {
@@ -348,7 +345,7 @@ export function registerLibraryRoutes(app: FastifyInstance, options: LibraryOpti
       return reply.code(404).send({ message: "File not found." });
     }
     const bytes = await options.storage.read(file.storageKey);
-    return sendFile(reply, bytes, file.originalName, file.contentType, request.query);
+    return sendFile(reply, bytes, file.originalName, file.contentType, request.query, request.headers.range);
   });
 
   app.get("/api/library/assets/:id/archive", async (request, reply) => {
@@ -602,11 +599,9 @@ function sendFile(
   originalName: string,
   contentType: string,
   query: unknown,
+  rangeHeader?: string | string[],
 ): FastifyReply {
   const inline = (query as { inline?: string }).inline === "1" && canPreviewFile(contentType, originalName);
-  reply.header("x-content-type-options", "nosniff");
   reply.header("cache-control", "no-store");
-  reply.header("content-type", servedContentType(contentType, originalName));
-  reply.header("content-disposition", contentDisposition(inline ? "inline" : "attachment", originalName));
-  return reply.send(Buffer.from(bytes));
+  return replyWithFile(reply, bytes, contentType, originalName, inline ? "inline" : "attachment", firstHeader(rangeHeader)) as FastifyReply;
 }

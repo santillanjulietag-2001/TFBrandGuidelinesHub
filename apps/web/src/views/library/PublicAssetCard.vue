@@ -2,7 +2,7 @@
 import AssetDate from "../../components/AssetDate.vue";
 import PreviewImage from "../../components/PreviewImage.vue";
 import FileKindMark from "../../components/FileKindMark.vue";
-import { inlineFileSrc, isPreviewImage } from "../../file-url";
+import { inlineFileSrc, isPreviewImage, isPreviewVideo } from "../../file-url";
 import { packedFiles, packedLinks } from "../../pack";
 import type { PublicAsset } from "./LibraryLayout.vue";
 
@@ -40,6 +40,10 @@ function kindOf(asset: PublicAsset): string {
 
 function imageType(contentType: string, name = ""): boolean {
   return isPreviewImage(contentType, name);
+}
+
+function videoType(contentType: string, name = ""): boolean {
+  return isPreviewVideo(contentType, name);
 }
 
 function caption(asset: PublicAsset): string {
@@ -85,10 +89,12 @@ function swatchHex(asset: PublicAsset): string {
           :style="{ backgroundColor: swatchHex(props.asset) }"
         />
         <PreviewImage
-          v-else-if="props.asset.file && imageType(props.asset.file.contentType, props.asset.file.originalName)"
+          v-else-if="props.asset.file && (imageType(props.asset.file.contentType, props.asset.file.originalName) || videoType(props.asset.file.contentType, props.asset.file.originalName))"
           class="h-full w-full object-cover"
           :src="inlineFileSrc('/api/library/assets/' + props.asset.id + '/file', props.asset.file)"
           :alt="props.asset.name"
+          :content-type="props.asset.file.contentType"
+          :name="props.asset.file.originalName"
         />
         <span
           v-else-if="props.swatches?.length"

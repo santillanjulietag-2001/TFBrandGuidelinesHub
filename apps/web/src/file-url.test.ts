@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { inlineFileSrc, isPreviewImage } from "./file-url.ts";
+import { inlineFileSrc, isPreviewImage, isPreviewVideo } from "./file-url.ts";
 
 test("a new cover file gets a new preview address", () => {
   const path = "/api/library/assets/montserrat/file";
@@ -21,4 +21,10 @@ test("png and svg files preview even when the stored type is generic", () => {
   assert.equal(isPreviewImage("", "mark.png"), true);
   assert.equal(isPreviewImage("application/octet-stream", "notes.txt"), false);
   assert.equal(isPreviewImage("text/plain", "notes.txt"), false);
+  assert.equal(isPreviewVideo("video/mp4", "intro.mp4"), true);
+  assert.equal(isPreviewVideo("video/quicktime", "intro.mov"), true);
+  assert.equal(isPreviewVideo("application/octet-stream", "intro.mov"), true);
+  assert.equal(isPreviewVideo("application/octet-stream", "intro.mp4"), true);
+  assert.equal(isPreviewVideo("image/png", "intro.mp4"), false);
+  assert.equal(isPreviewVideo("application/octet-stream", "notes.txt"), false);
 });

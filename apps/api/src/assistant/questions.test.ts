@@ -21,6 +21,7 @@ test("frequent questions and typed paraphrases are counted together", () => {
   assert.equal(report[0]?.count, 3);
   assert.equal(report[0]?.fromList, 2);
   assert.equal(report[0]?.typed, 1);
+  assert.deepEqual(report[0]?.typedQuestions, [{ question: "What's the hero color?", count: 1 }]);
   assert.deepEqual(report.map((item) => item.question), [
     "What is the hero colour?",
     "Where do I download the logo?",
@@ -43,6 +44,22 @@ test("the same typed question in different words stays one row", () => {
   const submarine = report.find((item) => item.count === 2);
   assert.equal(submarine?.typed, 2);
   assert.equal(submarine?.question, "quantum submarine schedule");
+  assert.deepEqual(submarine?.typedQuestions, [
+    { question: "schedule of the quantum submarine", count: 1 },
+    { question: "quantum submarine schedule", count: 1 },
+  ]);
+});
+
+test("the same typed wording is listed once with its count", () => {
+  const report = buildQuestionReport(
+    [
+      ask("hero color please", "typed", null, 1),
+      ask("hero color please", "typed", null, 2),
+    ],
+    [],
+  );
+
+  assert.deepEqual(report[0]?.typedQuestions, [{ question: "hero color please", count: 2 }]);
 });
 
 test("a spanish paraphrase joins the frequent question", () => {
@@ -55,6 +72,7 @@ test("a spanish paraphrase joins the frequent question", () => {
   assert.equal(report[0]?.question, "¿Cuál es el color principal?");
   assert.equal(report[0]?.typed, 1);
   assert.equal(report[0]?.fromList, 0);
+  assert.deepEqual(report[0]?.typedQuestions, [{ question: "color principal de la marca", count: 1 }]);
 });
 
 test("asks stay visible after the frequent question is removed", () => {
@@ -71,6 +89,7 @@ test("asks stay visible after the frequent question is removed", () => {
   assert.equal(report[0]?.fromList, 1);
   assert.equal(report[0]?.typed, 1);
   assert.equal(report[0]?.question, "What is the hero colour?");
+  assert.deepEqual(report[0]?.typedQuestions, [{ question: "What's the hero color?", count: 1 }]);
 });
 
 test("an empty log has an empty report", () => {

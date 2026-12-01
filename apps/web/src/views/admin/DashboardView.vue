@@ -15,7 +15,7 @@ import NewAssetTile from "../../components/NewAssetTile.vue";
 import { beginDownload, openDownload } from "../../download";
 import { archivePath, packedFiles, zipFileName } from "../../pack";
 import { presentAssetTypes } from "../../file-kind-tone";
-import { inlineFileSrc, isPreviewImage } from "../../file-url";
+import { inlineFileSrc, isPreviewImage, isPreviewVideo } from "../../file-url";
 import { useFileLayout } from "../../file-layout";
 import { type WorkspaceMember } from "../../members";
 import { useCategoriesStore } from "../../stores/categories";
@@ -102,6 +102,10 @@ function combinationSwatches(asset: Asset): string[] {
 
 function isImage(file: AssetFile): boolean {
   return Boolean(file && isPreviewImage(file.contentType, file.originalName));
+}
+
+function isVideo(file: AssetFile): boolean {
+  return Boolean(file && isPreviewVideo(file.contentType, file.originalName));
 }
 
 function editTo(asset: Asset): string {
@@ -429,10 +433,12 @@ onMounted(async () => {
               :style="{ backgroundColor: swatchHex(asset) }"
             />
             <PreviewImage
-              v-else-if="isImage(asset.file)"
+              v-else-if="isImage(asset.file) || isVideo(asset.file)"
               class="h-full w-full object-contain"
               :src="inlineFileSrc('/api/admin/assets/' + asset.id + '/file', asset.file)"
               :alt="asset.name"
+              :content-type="asset.file?.contentType"
+              :name="asset.file?.originalName"
             />
             <span
               v-else-if="combinationSwatches(asset).length"

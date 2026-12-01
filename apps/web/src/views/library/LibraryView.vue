@@ -3,6 +3,7 @@ import { embedCode, filesForBlock, imagesForBlock, layoutBlocks, sectionParentId
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api } from "../../api";
+import { blockColumnClass } from "../../block-columns";
 import { canOpenBrandHub } from "../../hub-access";
 import ColorBreakdown, { type BreakdownColor } from "../../components/ColorBreakdown.vue";
 import ColorCombinationCard from "../../components/ColorCombinationCard.vue";
@@ -15,7 +16,7 @@ import RichText from "../../components/RichText.vue";
 import { beginDownload, fileExtension, isPdfFile, openDownload, type DownloadFile } from "../../download";
 import { archivePath, downloadExtensionLabel, packedFilePath, packedFiles, packedLinks, zipFileName, type PackedFile } from "../../pack";
 import { filesForTab, tabsForFiles, type FileGroup } from "../../file-groups";
-import { inlineFileSrc, isPreviewImage } from "../../file-url";
+import { inlineFileSrc, isPreviewImage, isPreviewVideo } from "../../file-url";
 import { presentAssetTypes } from "../../file-kind-tone";
 import { useFileLayout } from "../../file-layout";
 import type { PublicAsset, PublicCatalog } from "./LibraryLayout.vue";
@@ -340,6 +341,10 @@ function fileKind(name: string): string {
 
 function isImage(contentType: string, name = ""): boolean {
   return isPreviewImage(contentType, name);
+}
+
+function isVideo(contentType: string, name = ""): boolean {
+  return isPreviewVideo(contentType, name);
 }
 
 function formatSize(bytes: number): string {
@@ -1354,6 +1359,7 @@ function bindChrome(): void {
       class="scroll-mt-[var(--library-scroll-offset,9rem)] bg-white"
       :class="isPageSubtitle(section) ? 'ml-6 mt-2 rounded-xl border border-pea/50 p-4 sm:p-5' : 'mt-4 rounded-2xl border border-zinc-200 p-5 sm:p-6'"
     >
+      <div class="grid grid-cols-1 items-start gap-x-4 md:grid-cols-6">
       <template
         v-for="block in layoutBlocks(section)"
         :key="block.id"
@@ -1361,18 +1367,20 @@ function bindChrome(): void {
         <h2
           v-if="block.type === 'title' && block.body.trim()"
           class="border-l-4 border-pea pl-3 font-semibold first:mt-0"
-          :class="isPageSubtitle(section) ? 'mt-6 text-lg' : 'mt-8 text-xl'"
+          :class="[isPageSubtitle(section) ? 'mt-6 text-lg' : 'mt-8 text-xl', blockColumnClass(block)]"
         >
           {{ block.body }}
         </h2>
         <RichText
           v-else-if="block.type === 'text' && block.body"
           class="mt-3 max-w-3xl leading-7 text-zinc-700"
+          :class="blockColumnClass(block)"
           :text="block.body"
         />
         <div
           v-else-if="block.type === 'assets' && filesForBlock(section.files, layoutBlocks(section), block.id).length"
           class="mt-4"
+          :class="blockColumnClass(block)"
         >
           <FileGroupTabs
             :groups="sectionTabs(section)"
@@ -1408,8 +1416,17 @@ function bindChrome(): void {
               >
                 <template v-if="!soloColorHex(file)">
                   <SwatchStrip
-                    v-if="pageSwatches(file).length && !isImage(pageFileType(file), pageShownFile(file).originalName)"
+                    v-if="pageSwatches(file).length && !isImage(pageFileType(file), pageShownFile(file).originalName) && !isVideo(pageFileType(file), pageShownFile(file).originalName)"
                     :colors="pageSwatches(file)"
+                  />
+                  <video
+                    v-else-if="isVideo(pageFileType(file), pageShownFile(file).originalName)"
+                    class="pointer-events-none max-h-32 max-w-full object-contain"
+                    :src="pagePreviewSrc(file)"
+                    muted
+                    playsinline
+                    preload="metadata"
+                    tabindex="-1"
                   />
                   <img
                     v-else-if="isImage(pageFileType(file), pageShownFile(file).originalName)"
@@ -1512,6 +1529,7 @@ function bindChrome(): void {
         <div
           v-else-if="block.type === 'pictures' && imagesForBlock(section.images, layoutBlocks(section), block.id).length"
           class="mt-4 flex flex-wrap items-start gap-3"
+          :class="blockColumnClass(block)"
         >
           <PictureTile
             v-for="(image, index) in imagesForBlock(section.images, layoutBlocks(section), block.id)"
@@ -1519,12 +1537,14 @@ function bindChrome(): void {
             :src="imageUrl(image.id)"
             :alt="image.originalName"
             :size="image.displaySize"
+            :content-type="image.contentType"
             @open="openPictures(imagesForBlock(section.images, layoutBlocks(section), block.id), index)"
           />
         </div>
         <div
           v-else-if="block.type === 'combinations'"
           class="mt-4 grid gap-3 sm:grid-cols-2"
+          :class="blockColumnClass(block)"
         >
           <ColorCombinationCard
             v-for="combo in section.combinations"
@@ -1535,6 +1555,7 @@ function bindChrome(): void {
           />
         </div>
       </template>
+      </div>
     </article>
 
     <div
@@ -1707,10 +1728,12 @@ function bindChrome(): void {
                       :style="{ backgroundColor: swatch(asset) }"
                     />
                     <PreviewImage
-                      v-else-if="asset.file && isImage(asset.file.contentType, asset.file.originalName)"
+                      v-else-if="asset.file && (isImage(asset.file.contentType, asset.file.originalName) || isVideo(asset.file.contentType, asset.file.originalName))"
                       class="h-full w-full object-contain"
                       :src="inlineFileSrc(assetHref(asset), asset.file)"
                       :alt="assetLabel(asset)"
+                      :content-type="asset.file.contentType"
+                      :name="asset.file.originalName"
                     />
                     <span
                       v-else-if="swatchesOf(asset).length"
@@ -1808,7 +1831,7 @@ function bindChrome(): void {
 
     <ImageLightbox
       v-if="gallery"
-      :images="gallery.images.map((image) => ({ src: imageUrl(image.id), alt: image.originalName }))"
+      :images="gallery.images.map((image) => ({ src: imageUrl(image.id), alt: image.originalName, contentType: image.contentType }))"
       :start="gallery.index"
       @close="gallery = null"
     />
@@ -1915,6 +1938,16 @@ function bindChrome(): void {
             v-if="specHex(preview.specs)"
             class="block h-full w-full"
             :style="{ backgroundColor: specHex(preview.specs) }"
+          />
+          <video
+            v-else-if="isVideo(preview.contentType, preview.name)"
+            class="h-full max-h-[65vh] w-full object-contain"
+            :src="preview.src"
+            :aria-label="preview.title"
+            controls
+            playsinline
+            autoplay
+            muted
           />
           <img
             v-else-if="isImage(preview.contentType, preview.name)"

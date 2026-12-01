@@ -9,7 +9,15 @@ type PageChoice = { categoryId: string; name: string; state: "included" | "added
 type SourceFile = { id: string; name: string; originalName: string; sizeBytes: number; createdAt: number; kind?: "file" | "page" };
 type RestoredPage = { categoryId: string; name: string; sections?: { title: string }[]; included: true; kind: "published" };
 type FrequentQuestion = { id: string; question: string };
-type AskedQuestion = { question: string; count: number; fromList: number; typed: number; lastAskedAt: number };
+type TypedQuestion = { question: string; count: number };
+type AskedQuestion = {
+  question: string;
+  count: number;
+  fromList: number;
+  typed: number;
+  typedQuestions: TypedQuestion[];
+  lastAskedAt: number;
+};
 
 const pages = ref<PageSource[]>([]);
 const choices = ref<PageChoice[]>([]);
@@ -19,6 +27,7 @@ const questions = ref<AskedQuestion[]>([]);
 const refreshing = ref(false);
 const reportNote = ref("");
 const reportError = ref("");
+const openTyped = ref<number | null>(null);
 const greeting = ref("");
 const draft = ref("");
 const error = ref("");
@@ -56,6 +65,7 @@ async function load(): Promise<void> {
     files.value = loaded.files;
     faqs.value = loaded.faqs;
     questions.value = loaded.questions;
+    openTyped.value = null;
     greeting.value = loaded.greeting;
     if (!availablePages.value.some((choice) => choice.categoryId === pageId.value)) {
       pageId.value = availablePages.value[0]?.categoryId ?? "";
@@ -260,6 +270,7 @@ async function refreshReport(): Promise<void> {
   try {
     const loaded = await api<{ questions: AskedQuestion[] }>("/api/admin/assistant", { cache: "no-store" });
     questions.value = loaded.questions;
+    openTyped.value = null;
     reportNote.value = "Updated " + formatClock(Date.now());
   } catch (caught) {
     reportError.value = caught instanceof Error ? caught.message : "The report could not be refreshed.";
@@ -270,6 +281,10 @@ async function refreshReport(): Promise<void> {
 
 function formatClock(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function toggleTyped(index: number): void {
+  openTyped.value = openTyped.value === index ? null : index;
 }
 
 function timesLabel(count: number): string {
@@ -526,22 +541,48 @@ function formatSize(bytes: number): string {
                   />
                 </div>
               </div>
-              <div class="mt-3 flex flex-wrap items-center gap-2">
-                <span
-                  v-if="item.fromList > 0"
-                  class="rounded-full bg-white px-3 py-1 text-xs text-stone-600"
+              <div class="mt-3">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span
+                    v-if="item.fromList > 0"
+                    class="rounded-full bg-white px-3 py-1 text-xs text-stone-600"
+                  >
+                    {{ item.fromList === 1 ? "1 from the list" : item.fromList + " from the list" }}
+                  </span>
+                  <button
+                    v-if="item.typed > 0"
+                    class="cursor-pointer rounded-full px-3 py-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mint"
+                    :class="openTyped === index ? 'bg-pea font-semibold text-squid' : 'bg-white text-stone-600 hover:bg-zinc-50'"
+                    type="button"
+                    :aria-expanded="openTyped === index"
+                    :aria-controls="'typed-list-' + index"
+                    @click="toggleTyped(index)"
+                  >
+                    {{ item.typed === 1 ? "1 typed" : item.typed + " typed" }}
+                  </button>
+                  <span class="text-xs text-stone-500">
+                    Last asked {{ formatWhen(item.lastAskedAt) }}
+                  </span>
+                </div>
+                <ol
+                  v-if="openTyped === index"
+                  :id="'typed-list-' + index"
+                  class="mt-3 max-h-48 list-disc space-y-2 overflow-y-auto rounded-2xl bg-white py-3 pl-8 pr-4"
                 >
-                  {{ item.fromList === 1 ? "1 from the list" : item.fromList + " from the list" }}
-                </span>
-                <span
-                  v-if="item.typed > 0"
-                  class="rounded-full bg-white px-3 py-1 text-xs text-stone-600"
-                >
-                  {{ item.typed === 1 ? "1 typed" : item.typed + " typed" }}
-                </span>
-                <span class="text-xs text-stone-500">
-                  Last asked {{ formatWhen(item.lastAskedAt) }}
-                </span>
+                  <li
+                    v-for="typed in item.typedQuestions"
+                    :key="typed.question"
+                    class="text-sm leading-6 text-squid"
+                  >
+                    {{ typed.question }}
+                    <span
+                      v-if="typed.count > 1"
+                      class="ml-2 text-xs text-stone-500"
+                    >
+                      {{ timesLabel(typed.count) }}
+                    </span>
+                  </li>
+                </ol>
               </div>
             </li>
           </ol>

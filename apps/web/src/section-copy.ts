@@ -1,4 +1,4 @@
-type CopyBlock = { id: string; type?: string; body?: string };
+type CopyBlock = { id: string; type?: string; body?: string; columns?: 1 | 2 | 3 };
 type CopyImage = { blockId?: string };
 type CopyFile = { blockId?: string; assetId?: string };
 type CopyCombination = { id: string };

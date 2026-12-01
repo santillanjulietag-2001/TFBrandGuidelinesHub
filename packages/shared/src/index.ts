@@ -95,7 +95,7 @@ export const guidelineImageSchema = z.object({
   id: z.string().min(1).max(80),
   storageKey: z.string().regex(/^pages\/[A-Za-z0-9-]+$/),
   originalName: z.string().min(1).max(180),
-  contentType: z.enum(["image/jpeg", "image/png", "image/gif", "image/webp"]),
+  contentType: z.enum(["image/jpeg", "image/png", "image/gif", "image/webp", "video/mp4", "video/quicktime"]),
   blockId: z.string().min(1).max(80).optional(),
   displaySize: pictureDisplaySizeSchema.optional(),
 });
@@ -132,6 +132,7 @@ export const guidelineBlockSchema = z.object({
   id: z.string().min(1).max(80),
   type: z.enum(["title", "text", "assets", "pictures", "combinations"]),
   body: z.string().max(32000).default(""),
+  columns: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
 });
 
 export type GuidelineBlock = z.infer<typeof guidelineBlockSchema>;
@@ -142,12 +143,19 @@ function layoutBlockId(sectionId: string, suffix: string): string {
   return (sectionId + "-" + suffix).slice(0, 80);
 }
 
+function laidOutBlock(id: string, type: GuidelineBlock["type"], body: string, columns?: number): GuidelineBlock {
+  if ((type === "text" || type === "pictures" || type === "assets") && (columns === 2 || columns === 3)) {
+    return { id, type, body, columns };
+  }
+  return { id, type, body };
+}
+
 export function layoutBlocks(section: {
   id: string;
   title?: string;
   kind?: string;
   body?: string;
-  blocks?: Array<{ id?: string; type?: string; body?: string }>;
+  blocks?: Array<{ id?: string; type?: string; body?: string; columns?: number }>;
   images?: unknown[];
   files?: unknown[];
   combinations?: unknown[];
@@ -195,28 +203,28 @@ export function layoutBlocks(section: {
         continue;
       }
       titles += 1;
-      next.push({ id, type, body: (block.body ?? "").trim().slice(0, 120) });
+      next.push(laidOutBlock(id, type, (block.body ?? "").trim().slice(0, 120), block.columns));
     } else if (type === "text") {
       if (texts >= 8) {
         continue;
       }
       texts += 1;
-      next.push({ id, type, body: (block.body ?? "").slice(0, 32000) });
+      next.push(laidOutBlock(id, type, (block.body ?? "").slice(0, 32000), block.columns));
     } else if (type === "pictures") {
       if (pictures >= 8) {
         continue;
       }
       pictures += 1;
-      next.push({ id, type, body: "" });
+      next.push(laidOutBlock(id, type, "", block.columns));
     } else if (type === "assets") {
       if (assets >= 8) {
         continue;
       }
       assets += 1;
-      next.push({ id, type, body: "" });
+      next.push(laidOutBlock(id, type, "", block.columns));
     } else if (!hasCombinations) {
       hasCombinations = true;
-      next.push({ id, type, body: "" });
+      next.push(laidOutBlock(id, type, "", block.columns));
     }
   }
   if (titles === 0) {
@@ -301,6 +309,28 @@ export type GuidelinePage = z.infer<typeof guidelinePageSchema>;
 export const assetRenameSchema = z.object({
   name: z.string().trim().min(1).max(180),
 });
+
+export const noteTargetTypeSchema = z.enum(["asset", "category", "section"]);
+
+export const noteWriteSchema = z.object({
+  body: z.string().trim().min(1).max(2000),
+  targetType: noteTargetTypeSchema,
+  targetId: z.string().trim().min(1).max(80),
+  categoryId: z.string().trim().max(80).optional(),
+  mentionIds: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
+  assigneeId: z.string().trim().min(1).max(80).nullable().optional(),
+});
+
+export const noteStatusSchema = z.object({
+  status: z.enum(["open", "done"]),
+});
+
+export const noteListSchema = z.object({
+  targetType: noteTargetTypeSchema,
+  targetId: z.string().trim().min(1).max(80),
+});
+
+export type NoteWrite = z.infer<typeof noteWriteSchema>;
 
 export const assetFeaturedSchema = z.object({
   featured: z.boolean(),
