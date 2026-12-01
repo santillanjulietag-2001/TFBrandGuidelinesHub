@@ -9,6 +9,6 @@ await build({
   outfile: "dist/server.js",
   external: ["@node-rs/argon2", "pdfjs-dist"],
   banner: {
-    js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
+    js: "import { createRequire as createBundleRequire } from 'node:module'; const require = createBundleRequire(import.meta.url);",
   },
 });
