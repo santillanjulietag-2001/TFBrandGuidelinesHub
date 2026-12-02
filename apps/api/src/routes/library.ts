@@ -16,14 +16,13 @@ import {
   submitAccessRequest,
   addAccessPass,
   findAccessRequestByPass,
-  findValidSession,
   readAppMeta,
   listCategories,
   listGuidelineOutlines,
   type AppDatabase,
 } from "@tfhub/db";
 import { accessRequestSchema, guidelinePageSchema } from "@tfhub/shared";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import { accessCookie, accessCookieName, hashToken, readCookie } from "../auth/passwords.ts";
 import { sendAssetArchive } from "../asset-archive.ts";
 import { canPreviewFile, firstHeader, replyWithFile } from "../file-response.ts";
@@ -70,16 +69,12 @@ const accessAttempts = new Map<string, { count: number; resetAt: number }>();
 const recipientEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function registerLibraryRoutes(app: FastifyInstance, options: LibraryOptions): void {
-  app.addHook("onRequest", async (request, reply) => {
+  app.addHook("onRequest", async (request) => {
     const path = request.url.split("?")[0] ?? "";
     if (request.method === "OPTIONS" || !path.startsWith("/api/library")) {
       return;
     }
     await purgeExpiredSimplifiedVersions(options.db);
-    if (await hasReader(request, options.db)) {
-      return;
-    }
-    return reply.code(401).send({ message: "Request access to open the Brand Hub." });
   });
 
   app.get("/api/access", async (request) => {
@@ -458,22 +453,6 @@ async function rememberAccess(
   await addAccessPass(options.db, result.requestId, hashToken(token));
   reply.header("set-cookie", accessCookie(token, options.cookieSecure));
   return { outcome: result.outcome, people: result.people, already: result.already };
-}
-
-async function hasReader(request: FastifyRequest, db: AppDatabase): Promise<boolean> {
-  const adminToken = readCookie(request.headers.cookie);
-  if (adminToken) {
-    const session = await findValidSession(db, hashToken(adminToken));
-    if (session) {
-      return true;
-    }
-  }
-  const token = readCookie(request.headers.cookie, accessCookieName);
-  if (!token) {
-    return false;
-  }
-  const found = await findAccessRequestByPass(db, hashToken(token));
-  return found?.status === "approved";
 }
 
 function tooManyAccessAttempts(ip: string): boolean {

@@ -6,6 +6,7 @@ import { useRoute, useRouter } from "vue-router";
 import { api, uploadFile } from "../../api";
 import AssetDate from "../../components/AssetDate.vue";
 import FavoriteButton from "../../components/FavoriteButton.vue";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 import FileKindMark from "../../components/FileKindMark.vue";
 import PdfPreview from "../../components/PdfPreview.vue";
 import NoteThread from "../../components/NoteThread.vue";
@@ -105,6 +106,7 @@ const paletteLink = ref<Asset["palette"]>(null);
 const selectedFile = ref<File | null>(null);
 const libraryPick = ref<LibraryPick | null>(null);
 const uploading = ref(false);
+const loaded = ref(false);
 const droppingFile = ref(false);
 const pickerOpen = ref(false);
 const link = ref("");
@@ -977,6 +979,7 @@ async function addSubBrand(): Promise<void> {
 }
 
 onMounted(async () => {
+  try {
   await library.load();
   const [brandMembers, brandSubBrands] = await Promise.all([
     api<WorkspaceMember[]>("/api/admin/members").catch(() => [] as WorkspaceMember[]),
@@ -1024,6 +1027,9 @@ onMounted(async () => {
     ensureColorRows();
   }
   captureBaseline();
+  } finally {
+    loaded.value = true;
+  }
 });
 
 async function toggleFavorite(): Promise<void> {
@@ -1046,7 +1052,12 @@ captureBaseline();
 </script>
 
 <template>
-  <section>
+  <LoadingSpinner
+    v-if="!loaded"
+    class="min-h-[50vh] justify-center"
+    label="Opening this asset"
+  />
+  <section v-show="loaded">
     <div class="flex items-start justify-between gap-4 px-5 pt-6 sm:px-8">
       <div class="max-w-2xl">
         <div class="flex items-center gap-3">
@@ -1408,12 +1419,11 @@ captureBaseline();
               placeholder="Search assets"
               aria-label="Search assets"
             >
-            <p
+            <LoadingSpinner
               v-if="libraryLoading"
-              class="mt-4 text-sm text-zinc-500"
-            >
-              Loading the library…
-            </p>
+              class="mt-4"
+              label="Loading the library"
+            />
             <p
               v-else-if="pickerAssets.length === 0"
               class="mt-4 text-sm text-zinc-500"

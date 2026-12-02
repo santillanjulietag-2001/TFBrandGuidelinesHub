@@ -3,6 +3,7 @@ import { storeToRefs } from "pinia";
 import { computed, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { api } from "../../api";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 import MemberAvatar from "../../components/MemberAvatar.vue";
 import { assetByMember, sortMembers, type WorkspaceMember } from "../../members";
 import { useCategoriesStore } from "../../stores/categories";
@@ -28,6 +29,7 @@ const { categories } = storeToRefs(library);
 const members = ref<WorkspaceMember[]>([]);
 const assets = ref<Asset[]>([]);
 const error = ref("");
+const ready = ref(false);
 
 const profileId = computed(() => (typeof route.params.id === "string" ? route.params.id : session.user?.id ?? ""));
 const ordered = computed(() => sortMembers(members.value, session.user?.id ?? ""));
@@ -67,6 +69,8 @@ async function load(): Promise<void> {
     assets.value = assetRows;
   } catch (caught) {
     error.value = caught instanceof Error ? caught.message : "The profile could not be loaded.";
+  } finally {
+    ready.value = true;
   }
 }
 
@@ -194,8 +198,13 @@ onMounted(() => {
         </li>
       </ul>
     </div>
+    <LoadingSpinner
+      v-else-if="!ready"
+      class="min-h-40 justify-center"
+      label="Opening this profile"
+    />
     <p
-      v-else-if="!error && members.length"
+      v-else-if="members.length"
       class="text-sm text-stone-600"
     >
       This person is not in the Brand team.

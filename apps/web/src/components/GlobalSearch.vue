@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { api } from "../api";
 import AssetDate from "./AssetDate.vue";
+import LoadingSpinner from "./LoadingSpinner.vue";
 
 type SearchRecord = {
   kind: "asset" | "guide";
@@ -265,12 +266,11 @@ onBeforeUnmount(() => {
       class="absolute left-0 right-0 top-full z-40 mt-2 max-h-[min(28rem,70vh)] overflow-y-auto rounded-xl border border-zinc-200 bg-white p-2 shadow-lg"
       role="listbox"
     >
-      <p
+      <LoadingSpinner
         v-if="loading"
-        class="px-3 py-2 text-sm text-zinc-500"
-      >
-        Looking through the library…
-      </p>
+        class="px-3 py-3"
+        label="Looking through the library"
+      />
       <p
         v-else-if="failed"
         class="px-3 py-2 text-sm text-red-700"

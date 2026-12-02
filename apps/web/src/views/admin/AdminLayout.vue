@@ -4,12 +4,13 @@ import { storeToRefs } from "pinia";
 import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api } from "../../api";
-import { noteCountMark, sumNoteCounts, type NoteCount } from "../../collaboration";
+import { type NoteCount } from "../../collaboration";
 import { sectionInsertIndex, selectSections } from "../../section-selection";
 import { adminSidebarMax, adminSidebarMin, clampAdminSidebarWidth, storedAdminSidebarWidth } from "../../sidebar-width";
 import { useCategoriesStore, type LibraryCategory, type PageSectionLink } from "../../stores/categories";
 import { useSessionStore } from "../../stores/session";
 import BackButton from "../../components/BackButton.vue";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 import BrandMark from "../../components/BrandMark.vue";
 import DownloadPrompt from "../../components/DownloadPrompt.vue";
 import GlobalSearch from "../../components/GlobalSearch.vue";
@@ -22,6 +23,7 @@ const { categories, outlines, error } = storeToRefs(library);
 const router = useRouter();
 const route = useRoute();
 const openIds = ref<string[]>([]);
+const foldersReady = ref(false);
 const menuId = ref("");
 const editingId = ref("");
 const editingSection = ref<{ categoryId: string; sectionId: string } | null>(null);
@@ -230,19 +232,6 @@ provide("refreshAssetNotes", refreshAssetNotes);
 provide("assetNoteCounts", assetNoteCounts);
 provide("placeNoteCounts", placeNoteCounts);
 provide("noteCountsReady", noteCountsReady);
-
-function sectionNoteMark(section: PageSectionLink): { label: string; task: boolean } | null {
-  const seen = new Set<string>();
-  const parts: (NoteCount | undefined)[] = [placeNoteCounts.value[section.id]];
-  for (const id of section.assetIds ?? []) {
-    if (seen.has(id)) {
-      continue;
-    }
-    seen.add(id);
-    parts.push(assetNoteCounts.value[id]);
-  }
-  return noteCountMark(sumNoteCounts(parts));
-}
 
 const libraryActive = computed(() => route.path === "/admin" || route.path.startsWith("/admin/assets") || route.path.startsWith("/admin/palettes"));
 
@@ -976,7 +965,11 @@ async function signOut(): Promise<void> {
 onMounted(async () => {
   document.addEventListener("pointerdown", onPointerDown);
   window.addEventListener("resize", onViewportResize);
-  await library.load();
+  try {
+    await library.load();
+  } finally {
+    foldersReady.value = true;
+  }
   void library.loadOutlines();
   void refreshAccessCount();
   void refreshInboxCount();
@@ -1416,6 +1409,11 @@ onBeforeUnmount(() => {
             @keydown.esc.prevent="cancelCreate"
           >
         </form>
+        <LoadingSpinner
+          v-if="!foldersReady"
+          class="px-3 py-4"
+          label="Opening folders"
+        />
         <div
           v-for="row in rows"
           :key="row.category.id"
@@ -1646,16 +1644,11 @@ onBeforeUnmount(() => {
                 class="flex min-w-0 flex-1 items-center gap-1 rounded-lg px-2 py-1 text-left text-sm"
                 :class="sectionActive(row.category.id, section.id) ? 'bg-pea font-semibold text-squid' : 'text-squid/80 hover:bg-parsnip'"
                 type="button"
-                :title="sectionNoteMark(section) ? section.title + ' · ' + sectionNoteMark(section)?.label : section.title"
+                :title="section.title"
                 @click="onSectionClick(row.category.id, section.id, $event)"
                 @dblclick.stop.prevent="startSectionRename(row.category.id, section)"
               >
                 <span class="min-w-0 truncate">{{ section.title }}</span>
-                <span
-                  v-if="sectionNoteMark(section)"
-                  class="shrink-0 text-[11px] font-semibold"
-                  :class="sectionActive(row.category.id, section.id) ? 'text-squid' : 'text-zinc-500'"
-                >{{ sectionNoteMark(section)?.label }}</span>
               </button>
               <button
                 class="grid h-7 w-5 shrink-0 place-items-center rounded text-zinc-400 opacity-0 hover:text-zinc-800 focus:opacity-100 disabled:opacity-40 group-hover/section:opacity-100 group-focus-within/section:opacity-100"

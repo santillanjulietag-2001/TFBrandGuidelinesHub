@@ -4,6 +4,7 @@ import { api } from "../api";
 import { mentionQuery, noteBodyParts, noteWhen, type CollaborationNote } from "../collaboration";
 import { memberFirstName, sortMembers, type WorkspaceMember } from "../members";
 import { useSessionStore } from "../stores/session";
+import LoadingSpinner from "./LoadingSpinner.vue";
 import MemberAvatar from "./MemberAvatar.vue";
 
 const props = withDefaults(
@@ -237,12 +238,11 @@ watch(
     >
       {{ error }}
     </p>
-    <p
+    <LoadingSpinner
       v-if="!ready"
-      class="mt-3 text-sm text-zinc-500"
-    >
-      Opening…
-    </p>
+      class="mt-3"
+      label="Opening"
+    />
     <div :class="fill ? 'mt-3 min-h-0 flex-1 overflow-y-auto' : 'mt-3 max-h-56 overflow-y-auto'">
       <p
         v-if="ready && notes.length === 0"

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { defaultHomeScreen, type HomeScreenInput } from "@tfhub/shared";
 import { api, uploadFile } from "../../api";
 import HomeColorPicker from "../../components/HomeColorPicker.vue";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 import HomeScreen from "../../components/HomeScreen.vue";
 
 type HomeCard = HomeScreenInput["cards"][number];
@@ -350,12 +351,11 @@ async function removeMedia(): Promise<void> {
     >
       {{ error }}
     </p>
-    <p
+    <LoadingSpinner
       v-if="!ready"
-      class="mt-6 text-sm text-zinc-500"
-    >
-      Opening the home screen…
-    </p>
+      class="mt-10 min-h-40 justify-center"
+      label="Opening the home screen"
+    />
     <form
       v-else
       class="mt-6 max-w-3xl space-y-5"

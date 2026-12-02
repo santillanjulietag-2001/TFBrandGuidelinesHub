@@ -2,6 +2,7 @@
 import { onMounted, ref } from "vue";
 import { api } from "../../api";
 import AssetDate from "../../components/AssetDate.vue";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 
 type DeletedAsset = {
   id: string;
@@ -63,8 +64,13 @@ async function restore(asset: DeletedAsset): Promise<void> {
     >
       {{ error }}
     </p>
+    <LoadingSpinner
+      v-if="!ready"
+      class="mt-10 min-h-40 justify-center"
+      label="Opening deleted assets"
+    />
     <p
-      v-if="ready && assets.length === 0"
+      v-else-if="assets.length === 0"
       class="mt-8 text-sm text-zinc-500"
     >
       Nothing has been deleted.

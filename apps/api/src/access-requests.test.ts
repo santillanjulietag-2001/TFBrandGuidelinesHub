@@ -75,8 +75,8 @@ test("simplified visitors can ask for the brand hub and an admin can decide", as
     assert.equal(created.json().outcome, "created");
     const pass = cookieFrom(created);
     assert.equal(pass.startsWith("tfhub_access="), true);
-    const locked = await app.inject({ method: "GET", url: "/api/library", headers: { cookie: pass } });
-    assert.equal(locked.statusCode, 401);
+    const openWhilePending = await app.inject({ method: "GET", url: "/api/library", headers: { cookie: pass } });
+    assert.equal(openWhilePending.statusCode, 200);
 
     const waiting = await app.inject({
       method: "POST",
@@ -352,8 +352,8 @@ test("simplified visitors can ask for the brand hub and an admin can decide", as
       headers: { cookie: session },
     });
     assert.equal((versions.json().versions as { id: string }[]).some((item) => item.id === published.json().id), false);
-    const lost = await app.inject({ method: "GET", url: "/api/library", headers: { cookie: pass } });
-    assert.equal(lost.statusCode, 401);
+    const stillOpen = await app.inject({ method: "GET", url: "/api/library", headers: { cookie: pass } });
+    assert.equal(stillOpen.statusCode, 200);
     const forgotten = await app.inject({ method: "GET", url: "/api/access", headers: { cookie: pass } });
     assert.equal(forgotten.json().status, "none");
   } finally {
@@ -435,8 +435,8 @@ test("opening access the day after a simplified link expires clears that history
       headers: { cookie: session },
     });
     assert.equal((versions.json().versions as { id: string }[]).some((item) => item.id === published.json().id), false);
-    const lost = await app.inject({ method: "GET", url: "/api/library", headers: { cookie: pass } });
-    assert.equal(lost.statusCode, 401);
+    const stillOpen = await app.inject({ method: "GET", url: "/api/library", headers: { cookie: pass } });
+    assert.equal(stillOpen.statusCode, 200);
   } finally {
     await app.close();
     sqlite.close();

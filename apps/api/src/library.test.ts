@@ -30,8 +30,8 @@ test("the public library shows published files and hides drafts", async () => {
   });
 
   try {
-    const closed = await app.inject({ method: "GET", url: "/api/library" });
-    assert.equal(closed.statusCode, 401);
+    const openWithoutSession = await app.inject({ method: "GET", url: "/api/library" });
+    assert.equal(openWithoutSession.statusCode, 200);
 
     const login = await app.inject({
       method: "POST",

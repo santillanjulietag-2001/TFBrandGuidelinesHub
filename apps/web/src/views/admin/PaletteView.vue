@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api } from "../../api";
 import AssetDate from "../../components/AssetDate.vue";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 import PeoplePicker from "../../components/PeoplePicker.vue";
 import RichTextEditor from "../../components/RichTextEditor.vue";
 import SimplifiedToggle from "../../components/SimplifiedToggle.vue";
@@ -247,12 +248,11 @@ onMounted(() => {
     >
       Source file: {{ palette.file.originalName }}
     </p>
-    <p
+    <LoadingSpinner
       v-if="loading"
-      class="mt-8 text-sm text-zinc-500"
-    >
-      Loading the palette…
-    </p>
+      class="mt-10 min-h-40 justify-center"
+      label="Loading the palette"
+    />
     <p
       v-if="error"
       class="mt-6 text-sm text-red-700"

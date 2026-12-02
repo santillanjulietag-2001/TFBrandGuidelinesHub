@@ -10,11 +10,13 @@ import ColorCombinationCard from "../../components/ColorCombinationCard.vue";
 import FileGroupTabs from "../../components/FileGroupTabs.vue";
 import FileKindMark from "../../components/FileKindMark.vue";
 import ImageLightbox from "../../components/ImageLightbox.vue";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 import PageNotes from "../../components/PageNotes.vue";
 import PictureTile from "../../components/PictureTile.vue";
 import PdfPreview from "../../components/PdfPreview.vue";
 import RichText from "../../components/RichText.vue";
 import RichTextEditor from "../../components/RichTextEditor.vue";
+import SimplifiedToggle from "../../components/SimplifiedToggle.vue";
 import SwatchStrip from "../../components/SwatchStrip.vue";
 import { blockColumnClass } from "../../block-columns";
 import { beginDownload, fileExtension, isPdfFile, openDownload, type DownloadFile } from "../../download";
@@ -87,13 +89,27 @@ type PageSection = {
 };
 type PageDocument = { intro: string; sections: PageSection[] };
 
-const props = defineProps<{ folderId: string; folderName: string }>();
+const props = withDefaults(defineProps<{
+  folderId: string;
+  folderName: string;
+  simplifiedVersions?: { id: string; name: string }[];
+  simplifiedVersionId?: string;
+  simplifiedAssetIds?: string[];
+  simplifiedReady?: boolean;
+}>(), {
+  simplifiedVersions: () => [],
+  simplifiedVersionId: "",
+  simplifiedAssetIds: () => [],
+  simplifiedReady: false,
+});
 const emit = defineEmits<{
   preview: [value: boolean];
   created: [];
   editing: [value: boolean];
   pageAssets: [ids: string[]];
   pageSections: [sections: { id: string; title: string; assetIds: string[]; parentId?: string }[]];
+  simplifiedChange: [assetId: string, include: boolean];
+  simplifiedPick: [versionId: string];
 }>();
 const route = useRoute();
 const folders = useCategoriesStore();
@@ -2926,6 +2942,20 @@ function cleanPage(page: PageDocument): PageDocument {
 
 function assetFor(file: PageFile): LibraryAsset | undefined {
   return file.assetId ? library.value.find((asset) => asset.id === file.assetId) : undefined;
+}
+
+const simplifiedLabel = computed(() =>
+  props.simplifiedVersions.find((version) => version.id === props.simplifiedVersionId)?.name ?? "",
+);
+
+function fileInSimplified(file: PageFile): boolean {
+  return Boolean(file.assetId && props.simplifiedAssetIds.includes(file.assetId));
+}
+
+function toggleFileSimplified(file: PageFile, include: boolean): void {
+  if (file.assetId) {
+    emit("simplifiedChange", file.assetId, include);
+  }
 }
 
 function hexOf(asset: LibraryAsset): string {
@@ -5945,6 +5975,16 @@ function formatSize(bytes: number): string {
               :members="members"
               :ready="noteCountsReady"
             />
+            <SimplifiedToggle
+              v-if="file.assetId && simplifiedReady"
+              class="mt-2"
+              :checked="fileInSimplified(file)"
+              :label="simplifiedLabel"
+              :versions="simplifiedVersions"
+              :version-id="simplifiedVersionId"
+              @change="toggleFileSimplified(file, $event)"
+              @pick="emit('simplifiedPick', $event)"
+            />
             <ul
               v-if="colorsOf(file).length"
               :class="soloHex(file) ? 'mt-2 space-y-0.5' : 'mt-2 space-y-1'"
@@ -6277,6 +6317,16 @@ function formatSize(bytes: number): string {
                 :members="members"
                 :ready="noteCountsReady"
               />
+              <SimplifiedToggle
+                v-if="openFile.assetId && !previewing && simplifiedReady"
+                class="mt-2 max-w-xs"
+                :checked="fileInSimplified(openFile)"
+                :label="simplifiedLabel"
+                :versions="simplifiedVersions"
+                :version-id="simplifiedVersionId"
+                @change="toggleFileSimplified(openFile, $event)"
+                @pick="emit('simplifiedPick', $event)"
+              />
             </div>
             <button
               class="rounded-lg px-3 py-2 text-sm"
@@ -6516,12 +6566,11 @@ function formatSize(bytes: number): string {
               placeholder="Search assets"
               aria-label="Search assets"
             >
-            <p
+            <LoadingSpinner
               v-if="libraryLoading"
-              class="mt-4 text-sm text-zinc-500"
-            >
-              Loading the library…
-            </p>
+              class="mt-4"
+              label="Loading the library"
+            />
             <p
               v-else-if="pickerAssets.length === 0"
               class="mt-4 text-sm text-zinc-500"

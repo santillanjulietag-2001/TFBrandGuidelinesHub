@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { accessTeamError, filledTeammates, type AccessTeammate } from "../../access-team";
 import { api } from "../../api";
 import AccessTeamFields from "../../components/AccessTeamFields.vue";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 import { canOpenBrandHub, keepRequestFormForTesting } from "../../hub-access";
 import type { PublicCatalog } from "./LibraryLayout.vue";
 
@@ -85,12 +86,11 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <p
+  <LoadingSpinner
     v-if="checking"
-    class="px-5 py-8 text-sm text-zinc-500 sm:px-8"
-  >
-    Opening…
-  </p>
+    class="min-h-[40vh] justify-center"
+    label="Opening"
+  />
   <section
     v-else
     class="mx-auto max-w-xl px-5 py-8 sm:px-8"

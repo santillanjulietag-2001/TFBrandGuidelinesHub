@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { storeToRefs } from "pinia";
 import { computed, onMounted, ref } from "vue";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 import RichTextEditor from "../../components/RichTextEditor.vue";
 import { useCategoriesStore, type LibraryCategory } from "../../stores/categories";
 
@@ -9,6 +10,7 @@ const { categories, error } = storeToRefs(library);
 const name = ref("");
 const parentId = ref("");
 const description = ref("");
+const ready = ref(false);
 
 const roots = computed(() =>
   categories.value.filter((category) => category.parentId === null).sort((a, b) => a.sortOrder - b.sortOrder),
@@ -59,8 +61,9 @@ async function toggleVisibility(category: LibraryCategory): Promise<void> {
   await library.setVisibility(category, category.visibility === "visible" ? "hidden" : "visible");
 }
 
-onMounted(() => {
-  void library.load();
+onMounted(async () => {
+  await library.load();
+  ready.value = true;
 });
 </script>
 
@@ -134,7 +137,15 @@ onMounted(() => {
       </button>
     </form>
 
-    <div class="mt-8 space-y-8">
+    <LoadingSpinner
+      v-if="!ready"
+      class="mt-10 min-h-40 justify-center"
+      label="Opening folders"
+    />
+    <div
+      v-else
+      class="mt-8 space-y-8"
+    >
       <article
         v-for="(category, index) in roots"
         :key="category.id"

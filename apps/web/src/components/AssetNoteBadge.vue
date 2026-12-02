@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from "vue";
 import { api } from "../api";
+import LoadingSpinner from "./LoadingSpinner.vue";
 import type { CollaborationNote } from "../collaboration";
 import { memberFirstName, type WorkspaceMember } from "../members";
 
@@ -92,7 +93,7 @@ onBeforeUnmount(() => {
     @focusout="scheduleClose"
   >
     <button
-      class="rounded-full px-2 py-0.5 text-[11px] font-semibold leading-4 shadow-sm"
+      class="whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold leading-4 shadow-sm"
       :class="task ? 'bg-pea text-squid' : inline ? 'bg-zinc-100 text-squid shadow-none' : 'border border-zinc-200 bg-white text-squid'"
       type="button"
       :aria-expanded="open"
@@ -109,12 +110,11 @@ onBeforeUnmount(() => {
         @mouseenter="hold"
         @mouseleave="scheduleClose"
       >
-        <p
+        <LoadingSpinner
           v-if="loading"
-          class="px-2 py-2 text-sm text-zinc-500"
-        >
-          Opening…
-        </p>
+          class="px-2 py-2"
+          label="Opening"
+        />
         <p
           v-else-if="!notes?.length"
           class="px-2 py-2 text-sm text-zinc-500"

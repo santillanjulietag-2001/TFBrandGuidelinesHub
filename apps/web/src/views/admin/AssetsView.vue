@@ -9,6 +9,7 @@ import AssetDate from "../../components/AssetDate.vue";
 import AssetNoteBadge from "../../components/AssetNoteBadge.vue";
 import AssetUploadDialog from "../../components/AssetUploadDialog.vue";
 import BackButton from "../../components/BackButton.vue";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 import FavoriteButton from "../../components/FavoriteButton.vue";
 import FileKindMark from "../../components/FileKindMark.vue";
 import FileLayoutToggle from "../../components/FileLayoutToggle.vue";
@@ -73,6 +74,7 @@ const sort = ref("folder");
 const layout = useFileLayout();
 const closedGroups = ref<string[]>([]);
 const error = ref("");
+const ready = ref(false);
 const previewing = ref(false);
 const pageEditing = ref(false);
 const heading = ref<HTMLElement | null>(null);
@@ -147,6 +149,13 @@ const latestVersion = computed(() => versions.value.reduce<SimplifiedVersion | n
   return latest;
 }, null));
 const checkboxVersion = computed(() => selectedVersion.value ?? editingVersion.value ?? latestVersion.value);
+const simplifiedIncludedIds = computed(() => {
+  if (checkboxVersion.value) {
+    return checkboxVersion.value.assetIds;
+  }
+  return assets.value.flatMap((asset) => (asset.includeInSimplified ? [asset.id] : []));
+});
+const simplifiedChoices = computed(() => versions.value.map((version) => ({ id: version.id, name: version.name })));
 const simplifiedAssetsVisible = computed(() => !simplifiedView.value || Boolean(focusedVersion.value));
 let versionWrites = Promise.resolve();
 
@@ -594,6 +603,21 @@ async function setSimplifiedSelection(includeInSimplified: boolean): Promise<voi
     error.value = caught instanceof Error ? caught.message : "The simplified version could not be updated.";
   } finally {
     simplifiedBusy.value = false;
+  }
+}
+
+function togglePageSimplified(assetId: string, includeInSimplified: boolean): void {
+  const asset = assets.value.find((item) => item.id === assetId);
+  if (asset) {
+    void toggleSimplified(asset, includeInSimplified);
+    return;
+  }
+  if (checkboxVersion.value) {
+    const current = checkboxVersion.value.assetIds;
+    const next = includeInSimplified
+      ? (current.includes(assetId) ? current : [...current, assetId])
+      : current.filter((id) => id !== assetId);
+    saveVersion(checkboxVersion.value.id, { assetIds: next });
   }
 }
 
@@ -1525,6 +1549,8 @@ onMounted(async () => {
     members.value = memberRows;
   } catch (caught) {
     error.value = caught instanceof Error ? caught.message : "The library could not be loaded.";
+  } finally {
+    ready.value = true;
   }
   await nextTick();
   measureChrome();
@@ -1616,8 +1642,14 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <LoadingSpinner
+      v-if="!ready"
+      class="min-h-[40vh] justify-center"
+      label="Loading the library"
+    />
+
     <div
-      v-if="previewing && !folderId"
+      v-if="ready && previewing && !folderId"
       class="mt-6 rounded-2xl border border-zinc-200 bg-white p-6 sm:p-10"
     >
       <div class="flex items-start justify-between gap-3">
@@ -1730,18 +1762,24 @@ onBeforeUnmount(() => {
     </div>
 
     <LogoGuide
-      v-if="folderId"
+      v-if="ready && folderId"
       :folder-id="folderId"
       :folder-name="folderName"
+      :simplified-versions="simplifiedChoices"
+      :simplified-version-id="checkboxVersion?.id ?? ''"
+      :simplified-asset-ids="simplifiedIncludedIds"
+      :simplified-ready="versionsReady"
       @preview="previewing = $event"
       @editing="pageEditing = $event"
       @created="reloadAssets"
       @page-assets="pageAssetIds = $event"
       @page-sections="pageSections = $event"
+      @simplified-change="togglePageSimplified"
+      @simplified-pick="pickCheckboxVersion"
     />
 
     <SimplifiedShares
-      v-if="simplifiedView && !previewing"
+      v-if="ready && simplifiedView && !previewing"
       v-model:creating="creatingShare"
       :versions="versions"
       :legacy-token="legacyToken"
@@ -1766,7 +1804,7 @@ onBeforeUnmount(() => {
     />
 
     <div
-      v-if="!previewing && simplifiedAssetsVisible"
+      v-if="ready && !previewing && simplifiedAssetsVisible"
       class="mt-6 flex flex-wrap items-center gap-2"
     >
       <label class="min-w-56 flex-1">
@@ -1864,7 +1902,7 @@ onBeforeUnmount(() => {
     >
       {{ error }}
     </p>
-    <template v-if="!previewing || folderId">
+    <template v-if="ready && (!previewing || folderId)">
       <div
         :id="folderId ? 'folder-assets' : undefined"
         class="scroll-mt-8"
@@ -2042,13 +2080,6 @@ onBeforeUnmount(() => {
                 />
               </svg>
             </button>
-            <AssetNoteBadge
-              v-if="!previewing && layout !== 'list' && assetNoteMark(asset.id)"
-              :asset-id="asset.id"
-              :label="assetNoteMark(asset.id)?.label ?? ''"
-              :task="assetNoteMark(asset.id)?.task ?? false"
-              :members="members"
-            />
             <component
               :is="previewing || asset.palette?.role === 'group' ? 'button' : 'router-link'"
               class="text-left"
@@ -2125,6 +2156,18 @@ onBeforeUnmount(() => {
                 @keydown.esc="cancelRename(asset, $event)"
                 @blur="commitName(asset, $event)"
               >
+              <div
+                v-if="!previewing && layout !== 'list' && assetNoteMark(asset.id)"
+                class="mt-1 flex justify-end px-1"
+              >
+                <AssetNoteBadge
+                  inline
+                  :asset-id="asset.id"
+                  :label="assetNoteMark(asset.id)?.label ?? ''"
+                  :task="assetNoteMark(asset.id)?.task ?? false"
+                  :members="members"
+                />
+              </div>
               <div class="mt-1 flex items-center justify-between gap-2 px-1">
                 <div class="min-w-0">
                   <p class="truncate text-xs text-zinc-500">

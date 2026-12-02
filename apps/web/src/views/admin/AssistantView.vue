@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from "vue";
 import { api, uploadFile } from "../../api";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 import RichText from "../../components/RichText.vue";
 import RichTextEditor from "../../components/RichTextEditor.vue";
 
@@ -323,12 +324,11 @@ function formatSize(bytes: number): string {
     >
       {{ error }}
     </p>
-    <p
+    <LoadingSpinner
       v-if="!ready"
-      class="mt-6 text-sm text-zinc-500"
-    >
-      Opening AskForkie…
-    </p>
+      class="mt-10 min-h-40 justify-center"
+      label="Opening AskForkie"
+    />
     <template v-else>
       <h2 class="mt-8 text-xl font-semibold">
         Opening message

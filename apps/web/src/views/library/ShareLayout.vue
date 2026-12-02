@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, provide, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { api } from "../../api";
 import BrandMark from "../../components/BrandMark.vue";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 import { keepRequestFormForTesting } from "../../hub-access";
 import { useSessionStore } from "../../stores/session";
 import type { PublicAsset, PublicCatalog } from "./LibraryLayout.vue";
@@ -112,12 +113,11 @@ async function load(): Promise<void> {
         />
       </div>
     </header>
-    <p
+    <LoadingSpinner
       v-if="!catalog.ready"
-      class="px-5 py-8 text-sm text-zinc-500 sm:px-8"
-    >
-      Opening…
-    </p>
+      class="min-h-[50vh] justify-center"
+      label="Opening"
+    />
     <section
       v-else-if="catalog.error"
       class="px-5 py-8 sm:px-8"

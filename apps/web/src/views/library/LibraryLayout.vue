@@ -8,8 +8,7 @@ import BackButton from "../../components/BackButton.vue";
 import BrandMark from "../../components/BrandMark.vue";
 import DownloadPrompt from "../../components/DownloadPrompt.vue";
 import GlobalSearch from "../../components/GlobalSearch.vue";
-import { useSessionStore } from "../../stores/session";
-import LibraryGate from "./LibraryGate.vue";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 
 type Category = {
   id: string;
@@ -68,10 +67,6 @@ const catalog = reactive<PublicCatalog>({
 });
 
 const route = useRoute();
-const session = useSessionStore();
-const access = ref<"checking" | "none" | "pending" | "approved" | "declined">("checking");
-const accessName = ref("");
-const accessDeclineReason = ref("");
 const menuOpen = ref(false);
 const openIds = ref<string[]>([]);
 const backFallback = computed(() => (
@@ -134,7 +129,6 @@ async function loadCatalog(): Promise<void> {
     catalog.categories = loaded.categories;
     catalog.assets = loaded.assets;
     catalog.outlines = loaded.outlines;
-    access.value = "approved";
   } catch (caught) {
     catalog.error = caught instanceof Error ? caught.message : "The library could not be opened.";
   } finally {
@@ -142,36 +136,9 @@ async function loadCatalog(): Promise<void> {
   }
 }
 
-async function onResolved(status: "pending" | "approved" | "declined", declineReason = ""): Promise<void> {
-  accessDeclineReason.value = status === "declined" ? declineReason : "";
-  if (status === "approved") {
-    await loadCatalog();
-    return;
-  }
-  access.value = status;
-}
-
-onMounted(async () => {
+onMounted(() => {
   window.addEventListener("keydown", onKey);
-  if (session.status === "unknown") {
-    await session.load();
-  }
-  if (session.user) {
-    await loadCatalog();
-    return;
-  }
-  try {
-    const current = await api<{ status: "none" | "pending" | "approved" | "declined"; name: string; declineReason?: string }>("/api/access");
-    accessName.value = current.name;
-    accessDeclineReason.value = current.status === "declined" ? (current.declineReason ?? "") : "";
-    if (current.status === "approved") {
-      await loadCatalog();
-      return;
-    }
-    access.value = current.status;
-  } catch {
-    access.value = "none";
-  }
+  void loadCatalog();
 });
 
 onBeforeUnmount(() => {
@@ -180,23 +147,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <p
-    v-if="access === 'checking'"
-    class="px-5 py-8 text-sm text-zinc-500"
-  >
-    Opening…
-  </p>
-  <LibraryGate
-    v-else-if="access !== 'approved'"
-    :status="access"
-    :visitor="accessName"
-    :decline-reason="accessDeclineReason"
-    @resolved="onResolved"
-  />
-  <div
-    v-else
-    class="min-h-screen bg-white text-squid md:flex"
-  >
+  <div class="min-h-screen bg-white text-squid md:flex">
     <button
       v-if="menuOpen"
       class="fixed inset-0 z-30 bg-squid/40 md:hidden"
@@ -401,12 +352,11 @@ onBeforeUnmount(() => {
         >
           {{ catalog.error }}
         </p>
-        <p
+        <LoadingSpinner
           v-else-if="!catalog.ready"
-          class="px-5 py-6 text-sm text-zinc-500"
-        >
-          Opening the library…
-        </p>
+          class="min-h-[40vh] justify-center"
+          label="Opening the library"
+        />
         <router-view v-else />
       </main>
     </div>

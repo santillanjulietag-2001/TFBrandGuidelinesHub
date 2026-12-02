@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, ref, watch } from "vue";
 import { api } from "../../api";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 
 type AccessRequest = {
   id: string;
@@ -239,12 +240,11 @@ function emptyLabel(): string {
     >
       {{ error }}
     </p>
-    <p
+    <LoadingSpinner
       v-if="!ready"
-      class="mt-8 text-sm text-zinc-500"
-    >
-      Opening…
-    </p>
+      class="mt-10 min-h-40 justify-center"
+      label="Opening"
+    />
     <p
       v-else-if="visible.length === 0"
       class="mt-8 text-sm text-zinc-500"

@@ -11,6 +11,7 @@ import SimplifiedToggle from "../../components/SimplifiedToggle.vue";
 import FileKindMark from "../../components/FileKindMark.vue";
 import PreviewImage from "../../components/PreviewImage.vue";
 import FileLayoutToggle from "../../components/FileLayoutToggle.vue";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 import NewAssetTile from "../../components/NewAssetTile.vue";
 import { beginDownload, openDownload } from "../../download";
 import { archivePath, packedFiles, zipFileName } from "../../pack";
@@ -51,6 +52,7 @@ const { categories } = storeToRefs(library);
 const assets = ref<Asset[]>([]);
 const members = ref<WorkspaceMember[]>([]);
 const error = ref("");
+const ready = ref(false);
 const layout = useFileLayout();
 const uploadOpen = ref(false);
 const uploadingFiles = ref(false);
@@ -333,6 +335,8 @@ onMounted(async () => {
     members.value = memberRows;
   } catch (caught) {
     error.value = caught instanceof Error ? caught.message : "The library could not be loaded.";
+  } finally {
+    ready.value = true;
   }
 });
 </script>
@@ -396,7 +400,13 @@ onMounted(async () => {
         <FileLayoutToggle />
       </div>
     </div>
+    <LoadingSpinner
+      v-if="!ready"
+      class="mt-10 min-h-40 justify-center"
+      label="Loading assets"
+    />
     <ul
+      v-else
       class="mt-4"
       :class="layout === 'list' ? 'flex flex-col gap-2' : 'grid grid-cols-[repeat(auto-fill,minmax(220px,240px))] gap-4'"
     >

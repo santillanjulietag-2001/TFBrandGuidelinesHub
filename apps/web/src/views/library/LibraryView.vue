@@ -12,6 +12,7 @@ import ImageLightbox from "../../components/ImageLightbox.vue";
 import PictureTile from "../../components/PictureTile.vue";
 import PreviewImage from "../../components/PreviewImage.vue";
 import PdfPreview from "../../components/PdfPreview.vue";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 import RichText from "../../components/RichText.vue";
 import { beginDownload, fileExtension, isPdfFile, openDownload, type DownloadFile } from "../../download";
 import { archivePath, downloadExtensionLabel, packedFilePath, packedFiles, packedLinks, zipFileName, type PackedFile } from "../../pack";
@@ -75,6 +76,7 @@ const router = useRouter();
 const layout = useFileLayout();
 const page = ref<PageDocument | null>(null);
 const pageError = ref("");
+const pageLoading = ref(false);
 const preview = ref<Preview | null>(null);
 type PreviewNav = { kind: "page"; id: string } | { kind: "asset"; id: string };
 const previewNav = ref<PreviewNav | null>(null);
@@ -279,17 +281,33 @@ watch(tags, (items) => {
   }
 });
 
+let pageTicket = 0;
+
 async function loadPage(): Promise<void> {
+  const ticket = ++pageTicket;
   page.value = null;
   pageError.value = "";
   if (!folderId.value || !folder.value) {
+    pageLoading.value = false;
     return;
   }
+  const categoryId = folderId.value;
+  pageLoading.value = true;
   try {
-    const loaded = await api<{ document: PageDocument | null }>("/api/library/categories/" + folderId.value + "/page");
+    const loaded = await api<{ document: PageDocument | null }>("/api/library/categories/" + categoryId + "/page");
+    if (ticket !== pageTicket) {
+      return;
+    }
     page.value = loaded.document;
   } catch (caught) {
+    if (ticket !== pageTicket) {
+      return;
+    }
     pageError.value = caught instanceof Error ? caught.message : "This page could not be opened.";
+  } finally {
+    if (ticket === pageTicket) {
+      pageLoading.value = false;
+    }
   }
 }
 
@@ -1347,8 +1365,13 @@ function bindChrome(): void {
     >
       {{ pageError }}
     </p>
+    <LoadingSpinner
+      v-if="pageLoading"
+      class="mt-10 min-h-40 justify-center"
+      label="Opening this page"
+    />
     <RichText
-      v-if="page?.intro"
+      v-if="!pageLoading && page?.intro"
       class="mt-4 max-w-3xl text-base leading-7"
       :text="page.intro"
     />

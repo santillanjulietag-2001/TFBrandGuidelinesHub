@@ -6,6 +6,7 @@ import { noteWhen, type CollaborationNote, type CommentedAsset } from "../../col
 import { inlineFileSrc, isPreviewImage, isPreviewVideo } from "../../file-url";
 import { type WorkspaceMember } from "../../members";
 import FileKindMark from "../../components/FileKindMark.vue";
+import LoadingSpinner from "../../components/LoadingSpinner.vue";
 import MemberAvatar from "../../components/MemberAvatar.vue";
 import NoteAssetPreview from "../../components/NoteAssetPreview.vue";
 import PreviewImage from "../../components/PreviewImage.vue";
@@ -104,12 +105,11 @@ onMounted(() => {
     >
       {{ error }}
     </p>
-    <p
+    <LoadingSpinner
       v-if="!ready"
-      class="mt-8 text-sm text-zinc-500"
-    >
-      Opening…
-    </p>
+      class="mt-10 min-h-40 justify-center"
+      label="Opening"
+    />
     <p
       v-else-if="assignments.length === 0 && mentions.length === 0 && commented.length === 0"
       class="mt-8 text-sm text-zinc-500"

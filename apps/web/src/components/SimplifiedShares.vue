@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { WorkspaceMember } from "../members";
+import LoadingSpinner from "./LoadingSpinner.vue";
 
 export type SimplifiedRecipient = {
   userId: string | null;
@@ -355,8 +356,15 @@ onBeforeUnmount(() => {
       v-if="editingId && !editing"
       class="rounded-2xl border border-zinc-200 bg-white p-4"
     >
-      <p class="text-sm text-zinc-600">
-        {{ ready ? "This simplified link is no longer available." : "Opening…" }}
+      <LoadingSpinner
+        v-if="!ready"
+        label="Opening"
+      />
+      <p
+        v-else
+        class="text-sm text-zinc-600"
+      >
+        This simplified link is no longer available.
       </p>
       <button
         v-if="ready"
